@@ -175,11 +175,21 @@ impl FontHome {
         }
     }
 
+    /// Linux：fontconfig 读的是用户数据目录下的 `fonts/`，写进去不需要 root，
+    /// 文件落盘 + 刷一次 fc-cache 就等于"装好了"。
+    ///
+    /// 早先这里是 `Self::sandboxed(PathBuf::from("."))` —— 那会把字体复制到
+    /// **进程当前工作目录**下的 `Fonts/`，既是错的位置，也会在用户的工作目录里
+    /// 留下垃圾目录；而且注册表那一步在 Linux 上永远返回 unsupported，
+    /// 导致这个平台的安装/卸载整体不可用。
     #[cfg(all(unix, not(target_os = "macos")))]
     pub fn real() -> Self {
-        let mut home = Self::sandboxed(PathBuf::from("."));
-        home.broadcast = true;
-        home
+        Self {
+            font_dir: crate::paths::user_font_dir(),
+            trash_dir: crate::paths::data_dir().join("trash"),
+            registry_path: String::new(),
+            broadcast: true,
+        }
     }
 
     /// 沙箱：所有东西都落在 root 下，注册表键也换成一个自建子键，且不广播
@@ -281,34 +291,20 @@ impl Registry for PassiveRegistry {
 }
 
 /// 当前平台该用的登记方式。`path` 只对 Windows 注册表有意义。
+///
+/// 只有 Windows 需要"登记"这一步。macOS 由 fontd 监视 `~/Library/Fonts`，
+/// Linux 由 fontconfig 扫用户字体目录 —— 这两边文件落盘就是装好了，
+/// 所以用被动注册表（set/remove 都返回 Ok，exists 恒为 true）。
 pub fn platform_registry(path: &str) -> Box<dyn Registry + '_> {
-    #[cfg(target_os = "macos")]
+    #[cfg(target_os = "windows")]
+    {
+        Box::new(WindowsRegistry { path })
+    }
+    #[cfg(not(target_os = "windows"))]
     {
         let _ = path;
         Box::new(PassiveRegistry)
     }
-    #[cfg(not(target_os = "macos"))]
-    {
-        Box::new(WindowsRegistry { path })
-    }
-}
-
-#[cfg(not(target_os = "windows"))]
-impl Registry for WindowsRegistry<'_> {
-    fn set(&self, _value_name: &str, _file_name: &str) -> Result<(), CoreError> {
-        Err(unsupported())
-    }
-    fn remove(&self, _value_name: &str) -> Result<(), CoreError> {
-        Err(unsupported())
-    }
-    fn exists(&self, _value_name: &str) -> bool {
-        false
-    }
-}
-
-#[cfg(not(target_os = "windows"))]
-fn unsupported() -> CoreError {
-    CoreError::Invalid("当前平台尚未实现字体安装（已支持 Windows 与 macOS）".to_string())
 }
 
 /// 测试与预览用的内存注册表
@@ -590,8 +586,27 @@ pub fn notify_font_change() {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+/// macOS：fontd 监视 `~/Library/Fonts`，文件落盘即被系统登记，不需要广播。
+#[cfg(target_os = "macos")]
 pub fn notify_font_change() {}
+
+/// Linux：文件落盘只是第一步，fontconfig 的缓存不会自己更新 ——
+/// 不跑一次 `fc-cache`，新装的字体在其它程序里通常要等下次登录才出现。
+///
+/// 失败不返回 Err：字体本身已经装好了，刷新缓存失败只影响"立刻可见"，
+/// 调用方不该因为这一步把整次安装判成失败。
+#[cfg(all(unix, not(target_os = "macos")))]
+pub fn notify_font_change() {
+    match std::process::Command::new("fc-cache").arg("-f").output() {
+        Ok(output) if output.status.success() => {}
+        Ok(output) => eprintln!(
+            "[font] fc-cache 退出码 {:?}：{}",
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        ),
+        Err(error) => eprintln!("[font] 无法执行 fc-cache：{error}（新字体可能要重新登录后才可见）"),
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -702,6 +717,35 @@ mod tests {
         assert!(home.font_dir.ends_with("Library/Fonts"));
         assert!(home.font_dir.starts_with(crate::paths::home_dir().unwrap()));
         assert!(home.trash_dir.starts_with(crate::paths::data_dir()));
+    }
+
+    /// 回归：Linux 的安装落点曾经是 `sandboxed(PathBuf::from("."))`，
+    /// 也就是**当前工作目录**下的 `Fonts/` —— 既装不进系统，还会在工作目录留垃圾。
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn linux_installs_into_user_font_dir_not_cwd() {
+        let home = FontHome::real();
+
+        assert!(
+            home.font_dir.is_absolute(),
+            "字体目录必须是绝对路径，否则会落到进程的当前工作目录：{}",
+            home.font_dir.display()
+        );
+        assert_eq!(home.font_dir, crate::paths::user_font_dir());
+        assert!(home.font_dir.ends_with("fonts"));
+        assert!(home.trash_dir.starts_with(crate::paths::data_dir()));
+    }
+
+    /// 回归：非 Windows 平台的注册表必须是"被动"的。
+    /// 早先 Linux 拿到的是那个一律返回 unsupported 的 Windows 注册表桩，
+    /// 导致安装/卸载在这个平台整体不可用。
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn non_windows_registry_is_passive() {
+        let registry = platform_registry("");
+        assert!(registry.set("Family Regular (TrueType)", "f.ttf").is_ok());
+        assert!(registry.remove("Family Regular (TrueType)").is_ok());
+        assert!(registry.exists("Family Regular (TrueType)"));
     }
 
     #[test]

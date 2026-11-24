@@ -133,8 +133,10 @@ fn platform_dirs_impl() -> Vec<FontDir> {
     ];
 
     if let Some(home) = home_dir() {
+        // 用户字体目录既是扫描来源，也是"安装到当前用户"的落点 ——
+        // 两处必须共用 user_font_dir()，否则会出现"装上但扫不到"或"扫成两份"
         dirs.push(FontDir {
-            path: home.join(".local").join("share").join("fonts"),
+            path: user_font_dir(),
             source: Source::User,
         });
         // 老发行版仍在用的兼容路径
@@ -145,6 +147,22 @@ fn platform_dirs_impl() -> Vec<FontDir> {
     }
 
     dirs
+}
+
+/// Linux 的「当前用户字体目录」。
+///
+/// fontconfig 认 `$XDG_DATA_HOME/fonts`（未设置时即 `~/.local/share/fonts`）。
+/// 写这里不需要 root，也正好是桌面环境默认会读的位置。
+#[cfg(all(unix, not(target_os = "macos")))]
+pub fn user_font_dir() -> PathBuf {
+    if let Some(xdg) = std::env::var_os("XDG_DATA_HOME") {
+        return PathBuf::from(xdg).join("fonts");
+    }
+    home_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(".local")
+        .join("share")
+        .join("fonts")
 }
 
 /* ───────────── 应用数据目录 ───────────── */
