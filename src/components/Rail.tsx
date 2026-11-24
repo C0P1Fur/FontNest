@@ -74,7 +74,7 @@ export function Rail() {
         于是分类夹退化成了"贴在视图上的标签"：选中收藏再点某个分类夹会得到交集，
         左栏还会两行同时高亮。
       */}
-      <nav aria-label="浏览容器" data-tour="filters">
+      <nav aria-label="浏览容器" data-tour="containers">
         <h2 className="rail-title">字体库</h2>
 
         {SCOPE_ORDER.map((key) => (

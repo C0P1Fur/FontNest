@@ -182,6 +182,8 @@ export function Inspector({ font }: { font: Font | null }) {
               aria-selected={tab === item.key}
               data-active={tab === item.key}
               className={tab === item.key ? 'tab is-active' : 'tab'}
+              // 引导的「字符预览」一步框在这一页上
+              data-tour={item.key === 'chars' ? 'chars' : undefined}
               onClick={() => setTab(item.key)}
             >
               {item.label}

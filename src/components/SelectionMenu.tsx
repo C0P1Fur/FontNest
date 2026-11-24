@@ -21,7 +21,7 @@ export function SelectionMenu() {
   const inCollection = container.kind === 'collection'
 
   return (
-    <div className="seg">
+    <div className="seg" data-tour="compare">
       <select
         id="multi-select"
         aria-label="多选动作"

@@ -34,49 +34,50 @@ interface StepDef {
   skipWhen?: (ctx: { fontCount: number }) => boolean
 }
 
+/**
+ * 首次引导的内容：只讲四件**别人替代不了**的事，按重要性排。
+ *
+ *   ★★★★★ 截图识别字体  —— 产品最独特的能力
+ *   ★★★★  字符预览      —— 不装也能确认它有没有你要的字
+ *   ★★★★  字体对比      —— 同文案同字号并排比，比脑内比较靠谱
+ *   ★★★   容器分类      —— 字体一多，先得有地方装
+ *
+ * 不再覆盖搜索框、卡片、装/卸这些"看一眼就懂"的东西 ——
+ * 引导的额度有限，花在需要解释的地方。
+ */
 const STEPS: StepDef[] = [
-  {
-    key: 'search',
-    selectors: ['[data-tour="search"]'],
-    placement: 'bottom-start',
-    blocking: false,
-    title: '搜你想找的',
-    body: '输入字体名、厂商，或「变量」「中文」这类词都能命中。',
-  },
-  {
-    key: 'filters',
-    selectors: ['[data-tour="filters"]'],
-    placement: 'right',
-    blocking: true,
-    title: '快速缩小范围',
-    body: '上面按状态分（已安装 / 未安装 / 可变），下面按字形分（衬线 / 等宽 / 手写…）。',
-  },
-  {
-    key: 'card',
-    selectors: ['.grid .card[aria-selected="true"]'],
-    fallbackSelectors: ['.grid .card'],
-    placement: 'right',
-    blocking: true,
-    title: '每张卡都是真的',
-    body: '名字和样张都用这款字体本身渲染。没装的字体也能看清它长什么样——大部分字体管理器做不到。',
-    skipWhen: ({ fontCount }) => fontCount === 0,
-  },
-  {
-    key: 'inspector',
-    selectors: ['.inspector'],
-    placement: 'left',
-    blocking: true,
-    title: '看清一款字体',
-    body: '点样张可以换字号；下面能看字符集和授权。底部那个按钮会把它装进系统——随时可以再撤回来。',
-  },
   {
     key: 'recognize',
     selectors: ['[data-tour="recognize"]'],
     placement: 'bottom-end',
-    blocking: false,
-    title: '还有一招：截图找字体',
-    body: '看到一段好看的字，截个图、把文字打进去，它会从你本机全部字体里找最像的。',
-    cta: '现在就试',
+    blocking: true,
+    title: '用截图找字体',
+    body: '看到一段好看的字，截图 → 把上面的文字打进去，它会从你本机全部字体里找出最像的几款，还带着相似度。任何时候按 {hotkey} 也能直接叫出这个功能。',
+  },
+  {
+    key: 'chars',
+    selectors: ['[data-tour="chars"]'],
+    placement: 'left',
+    blocking: true,
+    title: '先看它有没有你要的字',
+    body: '「字符」标签把这款字体的字形一个个摊开给你看：缺字会显示成方框，配着总字形数。不用先装进系统，就能判断它能不能干你要的活。',
+  },
+  {
+    key: 'compare',
+    selectors: ['[data-tour="compare"]'],
+    placement: 'bottom-end',
+    blocking: true,
+    title: '把几款字摆在一起比',
+    body: '从这里选「对比字体」，勾 2–6 个字体族，会用同一段文案、同一字号并排排开。挑字体最费劲的一步，从来回切换变成一眼扫过。',
+  },
+  {
+    key: 'containers',
+    selectors: ['[data-tour="containers"]'],
+    placement: 'right',
+    blocking: true,
+    title: '内置视图和分类夹是同级',
+    body: '上面五个是内置视图，下面是你自己建的分类夹 —— 它们是同一层级的容器，点哪个就只看哪个。切换容器时搜索词和类型勾选会一起清空，免得看到一片假空。',
+    cta: '开始用吧',
   },
 ]
 
@@ -98,9 +99,9 @@ interface Hole {
 export function Tour() {
   const open = useApp((state) => state.tourOpen)
   const fonts = useApp((state) => state.fonts)
-  const query = useApp((state) => state.query)
+  // 用 || 而不是 ??：mock 环境下 appStatus.hotkey 是空字符串，?? 兜不住
+  const hotkey = useApp((state) => state.appStatus?.hotkey || 'Ctrl+Alt+F')
   const finishTour = useApp((state) => state.finishTour)
-  const openRecognize = useApp((state) => state.openRecognize)
 
   const [steps, setSteps] = useState<StepDef[]>([])
   const [index, setIndex] = useState(0)
@@ -155,8 +156,9 @@ export function Tour() {
     const bottom = Math.max(...rects.map((rect) => rect.bottom))
 
     setHole({ left, top, width: right - left, height: bottom - top })
-    setBody(text)
-  }, [steps, index])
+    // 热键文案取自运行时（macOS 上不是 Ctrl），不在步骤里写死
+    setBody(text.replace('{hotkey}', hotkey))
+  }, [steps, index, hotkey])
 
   // 定位 + 重排。窗口尺寸、布局变化、以及滚动都要重算，否则高亮框会歪。
   useEffect(() => {
@@ -288,13 +290,6 @@ export function Tour() {
     return () => window.removeEventListener('keydown', onKey, true)
   }, [open, index, next, prev, finish])
 
-  // 第 1 步：开始输入即视为完成
-  useEffect(() => {
-    if (!open || step?.key !== 'search' || query.length === 0) return
-    const timer = window.setTimeout(next, 450)
-    return () => window.clearTimeout(timer)
-  }, [query, open, step, next])
-
   // 焦点：拦截步聚焦气泡按钮，穿透步聚焦被高亮的元素（用户要能直接输入）
   useEffect(() => {
     if (!open || !step) return
@@ -335,14 +330,8 @@ export function Tour() {
     height: hole.height + pad * 2,
   }
 
-  const primary = () => {
-    if (step.cta) {
-      finish(steps.length)
-      openRecognize()
-      return
-    }
-    next()
-  }
+  // cta 只是最后一步的按钮文案；点击就是"进入应用"，不额外触发任何功能
+  const primary = () => next()
 
   return (
     <div className="tour" role="dialog" aria-modal="true" aria-label="上手引导">

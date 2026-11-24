@@ -9,6 +9,7 @@
 //! 与传统字体识别服务的根本区别：它们比的是商业字库（认出来你也买不到），
 //! 我们比的是**这台机器上的所有字体**，包括还没安装的。
 
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
@@ -175,6 +176,15 @@ fn recognize_ink(
             .partial_cmp(&a.score)
             .unwrap_or(std::cmp::Ordering::Equal)
     });
+
+    // 按族去重要在截断**之前**：否则一个 12 字重的系统字体会把 8 个名额全占满，
+    // 第 9 名的其它字体永远显示不出来 —— 用户会得出"它只认得已安装字体"的错觉。
+    let family_of: HashMap<&str, &str> = fonts
+        .iter()
+        .map(|font| (font.id.as_str(), font.family.as_str()))
+        .collect();
+    dedup_by_family(&mut candidates, &family_of);
+
     candidates.truncate(limit);
 
     Ok(RecognizeReport {
@@ -185,6 +195,23 @@ fn recognize_ink(
         failed: failed.load(Ordering::Relaxed),
         elapsed_ms: started.elapsed().as_millis(),
     })
+}
+
+/// 同一字体族只保留分数最高的那个候选。
+///
+/// 输入必须已按分数降序排好 —— 函数保留每族的第一次出现，也就是最高的那个。
+/// 同一个族的 Regular / Bold / Italic 渲染出来是同一套字形设计，分数几乎一样，
+/// 让它们各占一个名额对用户没有任何信息量。
+fn dedup_by_family(candidates: &mut Vec<MatchCandidate>, family_of: &HashMap<&str, &str>) {
+    let mut seen: HashSet<String> = HashSet::new();
+    candidates.retain(|candidate| {
+        // 找不到族名时退回用 id 当键，保证不同 id 不会被误合并成一个
+        let key = match family_of.get(candidate.font_id.as_str()) {
+            Some(family) => family.to_lowercase(),
+            None => candidate.font_id.clone(),
+        };
+        seen.insert(key)
+    });
 }
 
 /// 把一个字体渲染成 PNG —— 用来造测试图，验证整条识别链路。
@@ -676,5 +703,75 @@ mod tests {
     fn preview_rejects_mismatched_pixels() {
         let rgba = vec![0u8; 16];
         assert!(preview_png(100, 100, &rgba, 480).is_err());
+    }
+
+    fn cand(font_id: &str, score: f32) -> MatchCandidate {
+        MatchCandidate {
+            font_id: font_id.to_string(),
+            score,
+            iou: score,
+            aspect_delta: 0.0,
+        }
+    }
+
+    fn families<'a>(pairs: &[(&'a str, &'a str)]) -> HashMap<&'a str, &'a str> {
+        pairs.iter().copied().collect()
+    }
+
+    /// 一个 12 字重的字体族只能占一个名额。
+    #[test]
+    fn dedup_keeps_best_face_per_family() {
+        let map = families(&[
+            ("segoe-r", "Segoe UI"),
+            ("segoe-b", "Segoe UI"),
+            ("segoe-i", "Segoe UI"),
+            ("inter", "Inter"),
+        ]);
+        let mut candidates = vec![
+            cand("segoe-r", 0.95),
+            cand("segoe-b", 0.94),
+            cand("inter", 0.80),
+            cand("segoe-i", 0.79),
+        ];
+
+        dedup_by_family(&mut candidates, &map);
+
+        let ids: Vec<&str> = candidates.iter().map(|c| c.font_id.as_str()).collect();
+        assert_eq!(ids, vec!["segoe-r", "inter"], "同族只留分数最高的第一个");
+    }
+
+    /// 族名大小写不同视为同一族（同一款字体的不同记录可能大小写不一）。
+    #[test]
+    fn dedup_is_case_insensitive_on_family() {
+        let map = families(&[("a", "Source Han Sans"), ("b", "source han sans")]);
+        let mut candidates = vec![cand("a", 0.9), cand("b", 0.8)];
+
+        dedup_by_family(&mut candidates, &map);
+
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].font_id, "a");
+    }
+
+    /// 查不到族名时按 id 区分，不能把所有未知字体并成一个。
+    #[test]
+    fn dedup_falls_back_to_id_when_family_unknown() {
+        let map = families(&[]);
+        let mut candidates = vec![cand("ghost-1", 0.9), cand("ghost-2", 0.8)];
+
+        dedup_by_family(&mut candidates, &map);
+
+        assert_eq!(candidates.len(), 2, "不同 id 不该被合并");
+    }
+
+    /// 去重不能打乱顺序 —— 顺序就是名次。
+    #[test]
+    fn dedup_preserves_ranking_order() {
+        let map = families(&[("a", "A"), ("a2", "A"), ("b", "B")]);
+        let mut candidates = vec![cand("b", 0.9), cand("a", 0.8), cand("a2", 0.7)];
+
+        dedup_by_family(&mut candidates, &map);
+
+        let ids: Vec<&str> = candidates.iter().map(|c| c.font_id.as_str()).collect();
+        assert_eq!(ids, vec!["b", "a"]);
     }
 }
