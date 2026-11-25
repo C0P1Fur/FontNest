@@ -27,11 +27,13 @@ export type InkBounds = ImageRegion
 export interface InkPreview {
   /** 掩膜 PNG（base64，不含前缀）。墨迹是红色、其余透明。 */
   png: string
+  /** 同一块区域的原始图像（base64 PNG），用于"透明投影到原图"比较。 */
+  base: string
   /** 掩膜区域尺寸（原图像素）。PNG 可能被缩小过，界面按这个尺寸拉伸。 */
   width: number
   height: number
   bounds: InkBounds
-  /** 实际采用的极性；null 表示走的是透明通道，没有深浅之分 */
+  /** 实际采用的极性；null 表示这次不是按深浅区分的 */
   polarity: MaskPolarity | null
 }
 

@@ -1,4 +1,4 @@
-import { useRef } from 'react'
+import { useRef, useState } from 'react'
 import type { InkBounds, InkPreview, MaskMethod } from '../lib/recognizeImage'
 
 /**
@@ -36,6 +36,8 @@ const clamp = (value: number, min: number, max: number) => Math.min(Math.max(val
 export function InkConfirm({ preview, box, method, disabled, onChange }: Props) {
   const stageRef = useRef<HTMLDivElement>(null)
   const gesture = useRef<Gesture | null>(null)
+  /** 把墨迹半透明压回原图，肉眼确认"抽出来的墨"和"真实的字"对不对得上 */
+  const [compare, setCompare] = useState(false)
 
   const { width, height } = preview
   const current = box ?? preview.bounds
@@ -129,8 +131,18 @@ export function InkConfirm({ preview, box, method, disabled, onChange }: Props) 
           检测到的墨迹
           <b>{source}</b>
         </span>
-        <span className="ink-confirm-size">
-          {current.width} × {current.height}
+        <span className="ink-confirm-actions">
+          <span className="ink-confirm-size">
+            {current.width} × {current.height}
+          </span>
+          <button
+            type="button"
+            className={compare ? 'ink-compare is-on' : 'ink-compare'}
+            aria-pressed={compare}
+            onClick={() => setCompare((value) => !value)}
+          >
+            {compare ? '只看墨迹' : '叠到原图比较'}
+          </button>
         </span>
       </div>
 
@@ -143,8 +155,17 @@ export function InkConfirm({ preview, box, method, disabled, onChange }: Props) 
         onPointerUp={end}
         onPointerCancel={end}
       >
+        {/* 叠图模式下先用原图铺底，再把墨迹半透明压上去 */}
+        {compare ? (
+          <img
+            className="ink-layer is-base"
+            src={`data:image/png;base64,${preview.base}`}
+            alt="原图区域"
+            draggable={false}
+          />
+        ) : null}
         <img
-          className="ink-layer"
+          className={compare ? 'ink-layer is-mask is-projected' : 'ink-layer is-mask'}
           src={`data:image/png;base64,${preview.png}`}
           alt="检测到的墨迹"
           draggable={false}

@@ -142,12 +142,14 @@ impl InkBounds {
 pub struct InkPreview {
     /// 掩膜 PNG（base64）。墨迹是红色、其余透明 —— 既能单独看，也能直接压在原图上比较。
     pub png: String,
+    /// 同一块区域的原始图像（base64 PNG），用于"透明投影到原图"比较。
+    pub base: String,
     /// 掩膜区域尺寸（原图像素）。PNG 可能被缩小过，界面按这个尺寸拉伸即可。
     pub width: u32,
     pub height: u32,
     /// 检测到的墨迹外接框，作为可调整边框的初始位置
     pub bounds: InkBounds,
-    /// 实际采用的极性；`None` 表示这次走的是透明通道，没有"深浅"之分。
+    /// 实际采用的极性；`None` 表示这次不是按深浅区分的。
     pub polarity: Option<MaskPolarity>,
 }
 
@@ -231,20 +233,43 @@ pub fn ink_preview(
     options: MaskOptions,
 ) -> Result<InkPreview, CoreError> {
     let image = decode_image(image_path)?;
-    let (width, height) = (image.width(), image.height());
     let image = match region {
         Some(region) => region.crop(image)?,
         None => image,
     };
+    // 尺寸要取**区域**尺寸：边框坐标是相对它的，拿整图尺寸会让方框错位
+    let (width, height) = (image.width(), image.height());
+    let base = encode_preview(scale_for_preview(&image))?;
     let built = build_mask(&image, options)?;
     let png = mask_png(&built.mask)?;
     Ok(InkPreview {
         png: base64(&png),
+        base: base64(&base),
         width,
         height,
         bounds: built.bounds,
         polarity: built.polarity,
     })
+}
+
+/// 预览图的尺寸上限。掩膜是 1 位信息，缩到 1400 宽足够看清，IPC 也不至于背几百 KB。
+const PREVIEW_MAX: u32 = 1400;
+
+fn preview_size(width: u32, height: u32) -> (u32, u32) {
+    if width <= PREVIEW_MAX {
+        return (width, height);
+    }
+    let scaled = ((u64::from(height) * u64::from(PREVIEW_MAX)) / u64::from(width)).max(1) as u32;
+    (PREVIEW_MAX, scaled)
+}
+
+/// 原图与掩膜必须用同一套缩放规则，否则叠在一起会错位。
+fn scale_for_preview(image: &image::DynamicImage) -> image::DynamicImage {
+    let (width, height) = preview_size(image.width(), image.height());
+    if (width, height) == (image.width(), image.height()) {
+        return image.clone();
+    }
+    image.resize_exact(width, height, image::imageops::FilterType::Nearest)
 }
 
 pub fn image_preview_png(path: &Path) -> Result<Vec<u8>, CoreError> {
@@ -786,16 +811,11 @@ fn ink_bounds(mask: &GrayImage) -> Option<InkBounds> {
 ///
 /// 透明底是关键：同一张图既能单独看墨迹，也能以半透明压在原图上比较对齐情况。
 fn mask_png(mask: &GrayImage) -> Result<Vec<u8>, CoreError> {
-    /// 预览图的宽度上限。掩膜是 1 位信息，缩到 1400 宽足够看清，IPC 也不至于背几百 KB。
-    const PREVIEW_MAX: u32 = 1400;
-
-    let scaled = if mask.width() > PREVIEW_MAX {
-        let height =
-            ((u64::from(mask.height()) * u64::from(PREVIEW_MAX)) / u64::from(mask.width())).max(1)
-                as u32;
-        image::imageops::resize(mask, PREVIEW_MAX, height, image::imageops::FilterType::Nearest)
-    } else {
+    let (width, height) = preview_size(mask.width(), mask.height());
+    let scaled = if (width, height) == (mask.width(), mask.height()) {
         mask.clone()
+    } else {
+        image::imageops::resize(mask, width, height, image::imageops::FilterType::Nearest)
     };
 
     let mut rgba = image::RgbaImage::new(scaled.width(), scaled.height());
@@ -1298,6 +1318,7 @@ mod tests {
         // 白底黑字 → 自动判定为深色字
         assert_eq!(preview.polarity, Some(MaskPolarity::Dark));
         assert!(preview.png.starts_with("iVBORw0KGgo"), "必须是 base64 的 PNG");
+        assert!(preview.base.starts_with("iVBORw0KGgo"), "原图也要一并给出");
     }
 
     /// 用户确认的边框要真的裁掉框外内容：框越小，比对的墨迹越少。
