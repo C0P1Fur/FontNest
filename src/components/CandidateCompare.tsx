@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react'
+import { createPortal } from 'react-dom'
 
 /**
  * 把某个候选字体的拟合墨迹，半透明投影到原图的同一位置上。
@@ -84,8 +85,25 @@ export function CandidateCompare({
 
   const percent = (value: number, total: number) => `${(value / Math.max(total, 1)) * 100}%`
 
-  return (
-    <div className="overlay" role="presentation" onMouseDown={onClose}>
+  /*
+   * 必须挂到 body 上，不能留在识别面板的 DOM 里。
+   *
+   * 面板自己也是 `.overlay > .modal`，而 `.overlay` 是 position: fixed。
+   * 再把一个 fixed 浮层嵌进面板的 `.modal` 内部，它的定位基准就变成面板
+   * 而不是视口 —— 表现就是"比较"弹框出现在面板顶部，而不是屏幕中央。
+   *
+   * portal 之后 DOM 在 body 下、React 树仍在面板里，所以还得 stopPropagation：
+   * 否则点遮罩的事件会冒泡到面板的 onMouseDown，把整个识别面板一起关掉。
+   */
+  return createPortal(
+    <div
+      className="overlay"
+      role="presentation"
+      onMouseDown={(event) => {
+        event.stopPropagation()
+        onClose()
+      }}
+    >
       <div
         className="modal compare-modal"
         role="dialog"
@@ -121,6 +139,7 @@ export function CandidateCompare({
           />
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   )
 }
