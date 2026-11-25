@@ -189,6 +189,54 @@ export function RecognizePanel() {
     if (open) inputRef.current?.focus()
   }, [open, image, capture])
 
+  /**
+   * 墨迹跟着图片、框选和生成方式实时更新，不需要用户点确认。
+   *
+   * 拖动框选时每帧都会触发，所以同样要防抖：等手停下来再算。
+   * 重新生成期间**保留旧的墨迹**，避免面板一抖一抖地跳。
+   *
+   * 注意：这个 effect 必须放在 `if (!open) return` **之前**。
+   * 放在之后会让打开/关闭时 hook 数量变化，React 直接抛 #310 白屏。
+   */
+  useEffect(() => {
+    if (!open || !image) {
+      setInk(null)
+      setInkBusy(false)
+      return
+    }
+
+    const requested = image.path
+    const options: MaskOptions = { method, polarity }
+    let cancelled = false
+
+    const timer = setTimeout(() => {
+      setInkBusy(true)
+      void (async () => {
+        try {
+          const preview = await api.previewInk(requested, region, options)
+          // 生成期间换了图/关了面板/改了参数，这批结果就是过期的
+          if (cancelled || useApp.getState().recognizeImage?.path !== requested) return
+          setInk(preview)
+          setInkBox(preview.bounds)
+          setError(null)
+        } catch (cause) {
+          if (cancelled || useApp.getState().recognizeImage?.path !== requested) return
+          // 算不出墨迹（比如框选里没字）时把旧图收掉，否则会一直显示上一块
+          setInk(null)
+          setInkBox(null)
+          setError(cause instanceof Error ? cause.message : String(cause))
+        } finally {
+          if (!cancelled) setInkBusy(false)
+        }
+      })()
+    }, region ? REGION_DEBOUNCE : 0)
+
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
+  }, [open, image, region, method, polarity])
+
   const debugInk = report?.debug
   const hasSource = Boolean(capture) || Boolean(image)
   const fileName = image?.path.split(/[\\/]/).pop() ?? ''
@@ -239,51 +287,6 @@ export function RecognizePanel() {
       setBusy(false)
     }
   }
-
-  /**
-   * 墨迹跟着图片、框选和生成方式实时更新，不需要用户点确认。
-   *
-   * 拖动框选时每帧都会触发，所以同样要防抖：等手停下来再算。
-   * 重新生成期间**保留旧的墨迹**，避免面板一抖一抖地跳。
-   */
-  useEffect(() => {
-    if (!open || !image) {
-      setInk(null)
-      setInkBusy(false)
-      return
-    }
-
-    const requested = image.path
-    const options: MaskOptions = { method, polarity }
-    let cancelled = false
-
-    const timer = setTimeout(() => {
-      setInkBusy(true)
-      void (async () => {
-        try {
-          const preview = await api.previewInk(requested, region, options)
-          // 生成期间换了图/关了面板/改了参数，这批结果就是过期的
-          if (cancelled || useApp.getState().recognizeImage?.path !== requested) return
-          setInk(preview)
-          setInkBox(preview.bounds)
-          setError(null)
-        } catch (cause) {
-          if (cancelled || useApp.getState().recognizeImage?.path !== requested) return
-          // 算不出墨迹（比如框选里没字）时把旧图收掉，否则会一直显示上一块
-          setInk(null)
-          setInkBox(null)
-          setError(cause instanceof Error ? cause.message : String(cause))
-        } finally {
-          if (!cancelled) setInkBusy(false)
-        }
-      })()
-    }, region ? REGION_DEBOUNCE : 0)
-
-    return () => {
-      cancelled = true
-      clearTimeout(timer)
-    }
-  }, [open, image, region, method, polarity])
 
   const maskOptions: MaskOptions = { method, polarity }
 
