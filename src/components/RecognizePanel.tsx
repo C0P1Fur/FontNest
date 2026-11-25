@@ -422,7 +422,9 @@ export function RecognizePanel() {
             ref={inputRef}
             type="text"
             value={text}
-            placeholder={region ? '输入框选区域内的文字' : '图里写的是什么？例如 Rag 8g'}
+            placeholder={
+              region ? '输入框选区域内的文字' : '导入图片后，OCR会自动识别出文字，您可以手动修改或确认结果'
+            }
             aria-label={region ? '框选区域内的文字' : '截图中的文字'}
             autoComplete="off"
             spellCheck={false}
