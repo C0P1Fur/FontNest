@@ -314,7 +314,11 @@ export function RecognizePanel() {
             >
               选择截图…
             </button>
-            <span className="pick-path" title={image?.path} aria-live="polite">
+            <span
+              className={fileName ? 'pick-path is-set' : 'pick-path is-empty'}
+              title={image?.path}
+              aria-live="polite"
+            >
               {fileName || '还没有选择图片'}
             </span>
           </div>

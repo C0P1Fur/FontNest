@@ -580,14 +580,62 @@ kbd {
   padding: 10px 0 6px;
 }
 
+/*
+ * 「选择截图…」「换成文件…」这类次要按钮。
+ *
+ * 早先只有 `.dir-form .dir-browse` 一条规则，可这几个按钮大多在表单之外，
+ * 于是被全局 `button { background:none; border:0 }` 重置成裸文字，
+ * 看上去像一段说明而不是可点的按钮。
+ */
+.dir-browse {
+  flex: none;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition:
+    color var(--t-2) var(--e-out),
+    border-color var(--t-2) var(--e-out),
+    background var(--t-2) var(--e-out);
+}
+
+.dir-browse:hover:not(:disabled) {
+  color: var(--ink);
+  border-color: var(--ink);
+  background: var(--raise);
+}
+
+.dir-browse:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/*
+ * 文件名 / 占位文字：垫一块浅色底，让"这里显示的是当前选择的图"更容易看出来。
+ * 还没选图时换成虚线边 + 更浅的字色，读起来就是"空位待填"。
+ */
 .pick-path {
   flex: 1;
   min-width: 0;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--bg);
   font-size: 11.5px;
   color: var(--muted);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.pick-path.is-empty {
+  border-style: dashed;
+  color: var(--faint);
 }
 
 .image-drop-hint {
