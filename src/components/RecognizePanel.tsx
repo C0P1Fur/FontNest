@@ -56,6 +56,8 @@ export function RecognizePanel() {
   const [inkBusy, setInkBusy] = useState(false)
   /** 正在做投影比较的候选 fontId；null 表示没打开 */
   const [comparing, setComparing] = useState<string | null>(null)
+  /** 剪贴板截图的原始分辨率预览（blob URL），供框选使用 */
+  const [capturePreviewUrl, setCapturePreviewUrl] = useState<string | null>(null)
   /** 墨迹生成方式。 */
   const [method, setMethod] = useState<MaskMethod>('grayscale')
   /** 灰度法下前景是深还是浅；auto 由边框像素自动判断。 */
@@ -88,13 +90,19 @@ export function RecognizePanel() {
   }, [open, image, capture])
 
   useEffect(() => {
-    if (!open || !image) {
+    if (!open || (!image && !capture)) {
       setOcrStatus(null)
       return
     }
+    // 两个来源的像素都在 Rust 侧，区别只是"用路径取"还是"取内存里那帧"
+    const path = image?.path ?? null
+    const sourceKey = path ?? 'clipboard'
+    const fromClipboard = !path
     const controller = new AbortController()
     const { signal } = controller
-    const canFill = () => !signal.aborted && useApp.getState().recognizeImage === image
+    const canFill = () =>
+      !signal.aborted &&
+      (fromClipboard ? useApp.getState().capture !== null : useApp.getState().recognizeImage === image)
 
     // 只对框选区域做 OCR（没有框选时就是整张图）。
     // 拖动框选时 region 每帧都在变，等手停下来再跑 —— 否则一次拖动会排十几条 OCR。
@@ -104,7 +112,9 @@ export function RecognizePanel() {
         try {
           const { readScreenshotText } = await import('../lib/ocr')
           if (!canFill()) return
-          const bytes = await api.readOcrImage(image.path, region)
+          const bytes = fromClipboard
+            ? await api.readOcrImageFromClipboard(region)
+            : await api.readOcrImage(path, region)
           if (!canFill()) return
           const suggestion = await readScreenshotText(bytes, signal)
           if (!canFill()) return
@@ -113,13 +123,13 @@ export function RecognizePanel() {
           // 换图时旧文本不算"用户针对新图写的"，照常填入。
           const previous = ocrSuggestion.current
           const current = textRef.current
-          const editedHere = previous?.image === image.path
+          const editedHere = previous?.image === sourceKey
           if (editedHere && current.trim() !== '' && current !== previous.text) {
             setOcrStatus(null)
             return
           }
           if (suggestion) {
-            ocrSuggestion.current = { image: image.path, text: suggestion }
+            ocrSuggestion.current = { image: sourceKey, text: suggestion }
             setText(suggestion)
             setOcrStatus('filled')
           } else {
@@ -136,13 +146,40 @@ export function RecognizePanel() {
       clearTimeout(timer)
       controller.abort()
     }
-  }, [open, image, region])
+  }, [open, image, capture, region])
 
   // 焦点直接进输入框。热键流程下用户的手还在键盘上，
   // 任何一次"再点一下"都会把 200ms 的捷径变成 2 秒的往返。
   useEffect(() => {
     if (open) inputRef.current?.focus()
   }, [open, image, capture])
+
+  /*
+   * 剪贴板截图没有文件路径，框选却需要一张按原图像素对齐的底图。
+   * 热键事件里带的那张是 480px 缩略图，直接拿来框选会让坐标整体偏小。
+   */
+  useEffect(() => {
+    if (!open || !capture) {
+      setCapturePreviewUrl(null)
+      return
+    }
+    let active = true
+    let objectUrl: string | undefined
+    api
+      .clipboardImagePreview()
+      .then((png) => {
+        if (!active) return
+        objectUrl = URL.createObjectURL(new Blob([png], { type: 'image/png' }))
+        setCapturePreviewUrl(objectUrl)
+      })
+      .catch(() => {
+        // 拿不到预览不影响识别，框选区隐藏即可
+      })
+    return () => {
+      active = false
+      if (objectUrl) URL.revokeObjectURL(objectUrl)
+    }
+  }, [open, capture])
 
   /**
    * 墨迹跟着图片、框选和生成方式实时更新，不需要用户点确认。
@@ -154,28 +191,36 @@ export function RecognizePanel() {
    * 放在之后会让打开/关闭时 hook 数量变化，React 直接抛 #310 白屏。
    */
   useEffect(() => {
-    if (!open || !image) {
+    if (!open || (!image && !capture)) {
       setInk(null)
       setInkBusy(false)
       return
     }
 
-    const requested = image.path
+    // 两个来源只在"取像素"这一步不同，之后的墨迹、边框、匹配完全共用一套逻辑
+    const path = image?.path ?? null
+    const fromClipboard = !path
     const options: MaskOptions = { method, polarity }
     let cancelled = false
+    const isStale = () => {
+      const state = useApp.getState()
+      return fromClipboard ? state.capture === null : state.recognizeImage?.path !== path
+    }
 
     const timer = setTimeout(() => {
       setInkBusy(true)
       void (async () => {
         try {
-          const preview = await api.previewInk(requested, region, options)
+          const preview = fromClipboard
+            ? await api.previewInkFromClipboard(region, options)
+            : await api.previewInk(path, region, options)
           // 生成期间换了图/关了面板/改了参数，这批结果就是过期的
-          if (cancelled || useApp.getState().recognizeImage?.path !== requested) return
+          if (cancelled || isStale()) return
           setInk(preview)
           setInkBox(preview.bounds)
           setError(null)
         } catch (cause) {
-          if (cancelled || useApp.getState().recognizeImage?.path !== requested) return
+          if (cancelled || isStale()) return
           // 算不出墨迹（比如框选里没字）时把旧图收掉，否则会一直显示上一块
           setInk(null)
           setInkBox(null)
@@ -190,7 +235,7 @@ export function RecognizePanel() {
       cancelled = true
       clearTimeout(timer)
     }
-  }, [open, image, region, method, polarity])
+  }, [open, image, capture, region, method, polarity])
 
   const hasSource = Boolean(capture) || Boolean(image)
   const fileName = image?.path.split(/[\\/]/).pop() ?? ''
@@ -233,7 +278,7 @@ export function RecognizePanel() {
     try {
       const result = image
         ? await api.recognizeFonts(image.path, text, 8, region, inkBox, maskOptions)
-        : await api.recognizeFontsFromClipboard(text, 8)
+        : await api.recognizeFontsFromClipboard(text, 8, region, inkBox, maskOptions)
       if (isCurrentSource()) setReport(result)
     } catch (cause) {
       if (isCurrentSource()) setError(cause instanceof Error ? cause.message : String(cause))
@@ -320,9 +365,12 @@ export function RecognizePanel() {
           </div>
         )}
 
-        {image ? (
+        {/* 两个来源都能框选：剪贴板那张图没有文件路径，用 Rust 给的原始分辨率预览 */}
+        {image || capture ? (
           <RecognizeRegion
-            image={image}
+            image={image ?? undefined}
+            previewUrl={capture ? capturePreviewUrl ?? undefined : undefined}
+            previewSize={capture ? { width: capture.width, height: capture.height } : undefined}
             region={region}
             disabled={busy}
             onChange={(next) => {
@@ -360,7 +408,7 @@ export function RecognizePanel() {
         )}
 
         {/* 墨迹怎么生成由用户决定：灰度压成一维亮度，颜色法保留三个分量 */}
-        {image ? (
+        {image || capture ? (
           <div className="ink-options">
             <label className="ink-method">
               <span>墨迹方式</span>

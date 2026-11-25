@@ -29,28 +29,46 @@ const coordinates = [
 ] as const
 
 export function RecognizeRegion({
-  image, region, disabled, onChange,
+  image, previewUrl, previewSize, region, disabled, onChange,
 }: {
-  image: { path: string }
+  /** 文件来源：按路径向 Rust 要预览 */
+  image?: { path: string }
+  /** 剪贴板来源：直接给一张已生成的预览图（blob/data URL） */
+  previewUrl?: string
+  /** 预览图被缩过时，用它告诉组件"真实像素尺寸"，否则框选坐标会算错 */
+  previewSize?: Size
   region: ImageRegion | null
   disabled: boolean
   onChange: (region: ImageRegion | null) => void
 }) {
   const [url, setUrl] = useState<string | null>(null)
-  const [size, setSize] = useState<Size | null>(null)
+  const [loaded, setLoaded] = useState<Size | null>(null)
   const [previewError, setPreviewError] = useState<string | null>(null)
   const [zoom, setZoom] = useState(1)
   const stageRef = useRef<HTMLDivElement>(null)
   const gesture = useRef<Gesture | null>(null)
+  const size = previewSize ?? loaded
 
   useEffect(() => {
     let active = true
     let objectUrl: string | undefined
-    setUrl(null)
-    setSize(null)
     setPreviewError(null)
     setZoom(1)
     gesture.current = null
+
+    if (previewUrl) {
+      setLoaded(null)
+      setUrl(previewUrl)
+      return
+    }
+    if (!image) {
+      setUrl(null)
+      setLoaded(null)
+      return
+    }
+
+    setUrl(null)
+    setLoaded(null)
     api.recognizeImagePreview(image.path).then((png) => {
       if (!active) return
       objectUrl = URL.createObjectURL(new Blob([png], { type: 'image/png' }))
@@ -62,7 +80,7 @@ export function RecognizeRegion({
       active = false
       if (objectUrl) URL.revokeObjectURL(objectUrl)
     }
-  }, [image])
+  }, [image, previewUrl])
 
   function start(event: PointerEvent<HTMLDivElement>, kind: Gesture['kind']) {
     const stage = stageRef.current
@@ -181,7 +199,7 @@ export function RecognizeRegion({
             draggable={false}
             onLoad={(event) => {
               const { naturalWidth: width, naturalHeight: height } = event.currentTarget
-              setSize({ width, height })
+              setLoaded({ width, height })
             }}
             onError={() => setPreviewError('无法显示这张图片')}
           />

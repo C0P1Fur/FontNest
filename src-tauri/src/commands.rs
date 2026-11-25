@@ -309,6 +309,22 @@ pub async fn read_ocr_image(
     .map_err(|error| error.to_string())?
 }
 
+/// 剪贴板截图的 OCR 输入。热键入口同样要能自动读出文字。
+#[tauri::command]
+pub async fn read_ocr_image_from_clipboard(
+    state: State<'_, AppState>,
+    region: Option<ImageRegion>,
+) -> Result<tauri::ipc::Response, String> {
+    let (width, height, rgba) = clipboard_frame(&state)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        fontnest_core::recognize::ocr_rgba_png(width, height, &rgba, region)
+            .map(tauri::ipc::Response::new)
+            .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 #[tauri::command]
 pub async fn recognize_image_preview(image: String) -> Result<tauri::ipc::Response, String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -407,6 +423,18 @@ pub fn capture_clipboard() -> Option<ClipFrame> {
     })
 }
 
+/// 取出上一次热键抓到的截图（复制一份像素，随后立刻释放锁）。
+fn clipboard_frame(state: &AppState) -> Result<(u32, u32, Vec<u8>), String> {
+    let frame = state
+        .clip_frame
+        .lock()
+        .map_err(|_| "剪贴板截图被占用".to_string())?;
+    let frame = frame
+        .as_ref()
+        .ok_or_else(|| format!("还没有抓到截图：先截图，再按 {}", crate::HOTKEY_LABEL))?;
+    Ok((frame.width, frame.height, frame.rgba.clone()))
+}
+
 /// 用上一次热键抓到的截图识别。
 ///
 /// 像素始终留在 Rust 侧，前端只发文字 —— 一张截图几百 KB，
@@ -416,31 +444,65 @@ pub async fn recognize_fonts_from_clipboard(
     state: State<'_, AppState>,
     text: String,
     limit: usize,
+    region: Option<ImageRegion>,
+    options: Option<MaskOptions>,
+    ink_box: Option<InkBounds>,
 ) -> Result<RecognizeReport, String> {
-    let (width, height, rgba, fonts) = {
+    let (width, height, rgba) = clipboard_frame(&state)?;
+    let fonts = {
         let library = state.library.lock().map_err(|_| lock_error())?;
-        let frame = state
-            .clip_frame
-            .lock()
-            .map_err(|_| "剪贴板截图被占用".to_string())?;
-        let frame = frame
-            .as_ref()
-            .ok_or_else(|| format!("还没有抓到截图：先截图，再按 {}", crate::HOTKEY_LABEL))?;
-
-        (
-            frame.width,
-            frame.height,
-            frame.rgba.clone(),
-            library.fonts().to_vec(),
-        )
+        library.fonts().to_vec()
     };
 
     tauri::async_runtime::spawn_blocking(move || {
-        fontnest_core::recognize_rgba(width, height, &rgba, &text, &fonts, limit)
+        fontnest_core::recognize_rgba_region(
+            width,
+            height,
+            &rgba,
+            &text,
+            &fonts,
+            limit,
+            region,
+            options.unwrap_or_default(),
+            ink_box,
+        )
     })
     .await
     .map_err(|error| error.to_string())?
     .map_err(|error| error.to_string())
+}
+
+/// 剪贴板截图的墨迹预览。和文件来源一样，让用户在匹配前看到掩膜、调整边框。
+#[tauri::command]
+pub async fn preview_ink_from_clipboard(
+    state: State<'_, AppState>,
+    region: Option<ImageRegion>,
+    options: Option<MaskOptions>,
+) -> Result<InkPreview, String> {
+    let (width, height, rgba) = clipboard_frame(&state)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        fontnest_core::ink_preview_rgba(width, height, &rgba, region, options.unwrap_or_default())
+            .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+/// 剪贴板截图的**原始分辨率**预览，供区域框选使用。
+///
+/// 不能用热键事件里那张 480px 缩略图：框选坐标按原图像素算，缩小过的底图会整体错位。
+#[tauri::command]
+pub async fn clipboard_image_preview(
+    state: State<'_, AppState>,
+) -> Result<tauri::ipc::Response, String> {
+    let (width, height, rgba) = clipboard_frame(&state)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        fontnest_core::rgba_preview_png(width, height, &rgba)
+            .map(tauri::ipc::Response::new)
+            .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[derive(serde::Serialize)]

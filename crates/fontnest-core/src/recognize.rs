@@ -238,7 +238,25 @@ pub fn ink_preview(
     region: Option<ImageRegion>,
     options: MaskOptions,
 ) -> Result<InkPreview, CoreError> {
-    let image = decode_image(image_path)?;
+    ink_preview_image(decode_image(image_path)?, region, options)
+}
+
+/// 同上，但来源是**内存里的裸像素**（热键抓到的剪贴板截图）。
+pub fn ink_preview_rgba(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    region: Option<ImageRegion>,
+    options: MaskOptions,
+) -> Result<InkPreview, CoreError> {
+    ink_preview_image(rgba_image(width, height, rgba)?, region, options)
+}
+
+fn ink_preview_image(
+    image: image::DynamicImage,
+    region: Option<ImageRegion>,
+    options: MaskOptions,
+) -> Result<InkPreview, CoreError> {
     let image = match region {
         Some(region) => region.crop(image)?,
         None => image,
@@ -256,6 +274,13 @@ pub fn ink_preview(
         bounds: built.bounds,
         polarity: built.polarity,
     })
+}
+
+fn rgba_image(width: u32, height: u32, rgba: &[u8]) -> Result<image::DynamicImage, CoreError> {
+    validate_dimensions(width, height)?;
+    let buffer = image::RgbaImage::from_raw(width, height, rgba.to_vec())
+        .ok_or_else(|| CoreError::Invalid("像素数据与尺寸不匹配".to_string()))?;
+    Ok(image::DynamicImage::ImageRgba8(buffer))
 }
 
 /// 预览图的尺寸上限。掩膜是 1 位信息，缩到 1400 宽足够看清，IPC 也不至于背几百 KB。
@@ -282,7 +307,12 @@ pub fn image_preview_png(path: &Path) -> Result<Vec<u8>, CoreError> {
     encode_preview(decode_image(path)?)
 }
 
-/// 与 [`recognize`] 相同，但图片来源是**内存里的裸像素**。
+/// 剪贴板截图的完整预览（不缩放）。区域框选要按原图像素算坐标，缩小过的图会让选区错位。
+pub fn rgba_preview_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, CoreError> {
+    encode_preview(rgba_image(width, height, rgba)?)
+}
+
+/// 与 [`recognize_region`] 相同，但图片来源是**内存里的裸像素**。
 ///
 /// 热键抓剪贴板拿到的是 RGBA 字节（`arboard::ImageData`），走这条入口
 /// 可以不落任何临时文件 —— 截图里可能是用户屏幕上的任何内容，不该留盘。
@@ -294,8 +324,38 @@ pub fn recognize_rgba(
     fonts: &[Font],
     limit: usize,
 ) -> Result<RecognizeReport, CoreError> {
+    recognize_rgba_region(
+        width,
+        height,
+        rgba,
+        text,
+        fonts,
+        limit,
+        None,
+        MaskOptions::default(),
+        None,
+    )
+}
+
+/// 剪贴板来源的完整入口：和文件来源一样支持框选、墨迹生成方式和确认过的边框。
+#[allow(clippy::too_many_arguments)]
+pub fn recognize_rgba_region(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    text: &str,
+    fonts: &[Font],
+    limit: usize,
+    region: Option<ImageRegion>,
+    options: MaskOptions,
+    ink_box: Option<InkBounds>,
+) -> Result<RecognizeReport, CoreError> {
     let started = Instant::now();
-    let (query, origin) = load_image_ink_rgba(width, height, rgba)?;
+    let image = match region {
+        Some(region) => region.crop(rgba_image(width, height, rgba)?)?,
+        None => rgba_image(width, height, rgba)?,
+    };
+    let (query, origin) = process_image(image, ink_box, options)?;
     recognize_ink(query, origin, text, fonts, limit, started)
 }
 
@@ -609,14 +669,33 @@ fn decode_image(path: &Path) -> Result<image::DynamicImage, CoreError> {
 /// `region` 是用户框选的那一块（原图像素坐标）。**必须先裁再缩** ——
 /// 这里会把图缩到最长边 2048，先缩再裁的话框选坐标就和缩后的像素网格对不上了。
 pub fn ocr_image_png(path: &Path, region: Option<ImageRegion>) -> Result<Vec<u8>, CoreError> {
-    use image::Pixel;
-
-    const OCR_SIDE: u32 = 2048;
     let image = decode_image(path)?;
     let image = match region {
         Some(region) => region.crop(image)?,
         None => image,
     };
+    ocr_png_from_image(image)
+}
+
+/// 剪贴板来源的 OCR 输入。和文件来源共用同一套准备逻辑。
+pub fn ocr_rgba_png(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    region: Option<ImageRegion>,
+) -> Result<Vec<u8>, CoreError> {
+    let image = rgba_image(width, height, rgba)?;
+    let image = match region {
+        Some(region) => region.crop(image)?,
+        None => image,
+    };
+    ocr_png_from_image(image)
+}
+
+fn ocr_png_from_image(image: image::DynamicImage) -> Result<Vec<u8>, CoreError> {
+    use image::Pixel;
+
+    const OCR_SIDE: u32 = 2048;
     let image = if image.width().max(image.height()) > OCR_SIDE {
         image.thumbnail(OCR_SIDE, OCR_SIDE)
     } else {
@@ -647,15 +726,18 @@ pub fn ocr_image_png(path: &Path, region: Option<ImageRegion>) -> Result<Vec<u8>
     Ok(bytes.into_inner())
 }
 
+/// 测试用：裸像素 → 收紧后的墨迹。生产路径已经走 [`recognize_rgba_region`]。
+#[cfg(test)]
 fn load_image_ink_rgba(
     width: u32,
     height: u32,
     rgba: &[u8],
 ) -> Result<(GrayImage, (u32, u32)), CoreError> {
-    validate_dimensions(width, height)?;
-    let buffer = image::RgbaImage::from_raw(width, height, rgba.to_vec())
-        .ok_or_else(|| CoreError::Invalid("像素数据与尺寸不匹配".to_string()))?;
-    process_image(image::DynamicImage::ImageRgba8(buffer), None, MaskOptions::default())
+    process_image(
+        rgba_image(width, height, rgba)?,
+        None,
+        MaskOptions::default(),
+    )
 }
 
 /// 返回收紧后的墨迹，以及它在（框选区域内的）坐标 —— 界面用它把精排画布摆回原图。
@@ -1473,6 +1555,65 @@ mod tests {
         );
         // 没有候选字体，就没有可投影的掩膜
         assert!(report.projection.is_none());
+    }
+
+    /// 剪贴板来源必须和文件来源得到**完全一样**的墨迹 —— 否则同一张图
+    /// 走"选文件"和"按热键"会看到两个不同的结果。
+    #[test]
+    fn clipboard_preview_matches_the_file_preview() {
+        let path =
+            std::env::temp_dir().join(format!("fontnest-clip-parity-{}.png", std::process::id()));
+        let mut image = image::RgbaImage::from_pixel(60, 30, image::Rgba([255, 255, 255, 255]));
+        for x in 10..30 {
+            for y in 8..20 {
+                image.put_pixel(x, y, image::Rgba([0, 0, 0, 255]));
+            }
+        }
+        image.save(&path).unwrap();
+
+        let from_file = ink_preview(&path, None, MaskOptions::default()).unwrap();
+        let from_rgba =
+            ink_preview_rgba(60, 30, image.as_raw(), None, MaskOptions::default()).unwrap();
+        std::fs::remove_file(path).unwrap();
+
+        assert_eq!(from_file.bounds, from_rgba.bounds);
+        assert_eq!((from_file.width, from_file.height), (from_rgba.width, from_rgba.height));
+        assert_eq!(from_file.polarity, from_rgba.polarity);
+        assert_eq!(from_file.png, from_rgba.png);
+        assert_eq!(from_file.base, from_rgba.base);
+    }
+
+    /// 剪贴板来源也能框选：墨迹原点要相对框选区域算，不是相对整张截图。
+    #[test]
+    fn clipboard_region_offsets_the_ink_origin() {
+        let mut image = image::RgbaImage::from_pixel(100, 40, image::Rgba([255, 255, 255, 255]));
+        for x in 20..60 {
+            for y in 12..28 {
+                image.put_pixel(x, y, image::Rgba([0, 0, 0, 255]));
+            }
+        }
+
+        let report = recognize_rgba_region(
+            100,
+            40,
+            image.as_raw(),
+            "A",
+            &[],
+            3,
+            Some(ImageRegion {
+                x: 15,
+                y: 10,
+                width: 50,
+                height: 25,
+            }),
+            MaskOptions::default(),
+            None,
+        )
+        .unwrap();
+
+        // 墨迹在框选内的位置：x 20-15=5、y 12-10=2
+        assert_eq!((report.ink_x, report.ink_y), (5, 2));
+        assert_eq!((report.ink_width, report.ink_height), (40, 16));
     }
 
     #[test]

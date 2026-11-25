@@ -390,16 +390,43 @@ async function getAppStatus(): Promise<AppStatus> {
   return { hotkey: '', hotkeyReady: false }
 }
 
-/** 用热键抓到的那张图识别。像素留在 Rust 侧，这里只发文字。 */
+/** 用热键抓到的那张图识别。像素留在 Rust 侧，这里只发文字与参数。 */
 async function recognizeFontsFromClipboard(
   text: string,
   limit: number,
+  region: ImageRegion | null = null,
+  inkBox: InkBounds | null = null,
+  options: MaskOptions = defaultMaskOptions,
 ): Promise<RecognizeReport> {
   if (isTauriRuntime) {
-    return invokeTauri<RecognizeReport>('recognize_fonts_from_clipboard', { text, limit })
+    return invokeTauri<RecognizeReport>('recognize_fonts_from_clipboard', {
+      text,
+      limit,
+      region,
+      options,
+      inkBox,
+    })
   }
   await delay(MOCK_LATENCY.install)
   return { candidates: [], considered: 0, eligible: 0, refined: 0, inkWidth: 0, inkHeight: 0, inkX: 0, inkY: 0, skipped: 0, unsupported: 0, failed: 0, elapsedMs: 0 }
+}
+
+/** 剪贴板截图的墨迹预览：和文件来源共用同一套确认界面。 */
+function previewInkFromClipboard(
+  region: ImageRegion | null = null,
+  options: MaskOptions = defaultMaskOptions,
+): Promise<InkPreview> {
+  return invokeTauri<InkPreview>('preview_ink_from_clipboard', { region, options })
+}
+
+/** 剪贴板截图的原始分辨率预览，供区域框选使用。 */
+function clipboardImagePreview(): Promise<ArrayBuffer> {
+  return invokeTauri<ArrayBuffer>('clipboard_image_preview')
+}
+
+/** 剪贴板截图的 OCR 输入。热键入口同样要能自动读出文字。 */
+function readOcrImageFromClipboard(region: ImageRegion | null = null): Promise<ArrayBuffer> {
+  return invokeTauri<ArrayBuffer>('read_ocr_image_from_clipboard', { region })
 }
 
 /**
@@ -460,6 +487,9 @@ export const api = {
   recognizeFonts,
   readOcrImage,
   recognizeFontsFromClipboard,
+  previewInkFromClipboard,
+  clipboardImagePreview,
+  readOcrImageFromClipboard,
   getAppStatus,
   onClipboardCapture,
   reconcileFonts,
