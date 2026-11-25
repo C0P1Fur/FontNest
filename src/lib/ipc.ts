@@ -339,9 +339,10 @@ async function recognizeFonts(
   image: string,
   text: string,
   limit: number,
+  debug = false,
 ): Promise<RecognizeReport> {
   if (isTauriRuntime) {
-    return invokeTauri<RecognizeReport>('recognize_fonts', { image, text, limit })
+    return invokeTauri<RecognizeReport>('recognize_fonts', { image, text, limit, debug })
   }
   await delay(MOCK_LATENCY.install)
   return { candidates: [], considered: 0, skipped: 0, unsupported: 0, failed: 0, elapsedMs: 0 }
@@ -361,9 +362,14 @@ async function getAppStatus(): Promise<AppStatus> {
 async function recognizeFontsFromClipboard(
   text: string,
   limit: number,
+  debug = false,
 ): Promise<RecognizeReport> {
   if (isTauriRuntime) {
-    return invokeTauri<RecognizeReport>('recognize_fonts_from_clipboard', { text, limit })
+    return invokeTauri<RecognizeReport>('recognize_fonts_from_clipboard', {
+      text,
+      limit,
+      debug,
+    })
   }
   await delay(MOCK_LATENCY.install)
   return { candidates: [], considered: 0, skipped: 0, unsupported: 0, failed: 0, elapsedMs: 0 }

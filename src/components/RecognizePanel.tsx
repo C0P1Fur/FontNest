@@ -6,6 +6,60 @@ import { isMacOS } from '../lib/platform'
 import { useApp } from '../state/store'
 
 /**
+ * 把 48×48 的 hex 掩膜画到 canvas 上。
+ *
+ * 用 canvas 而不是后端出 PNG：省一次图片编码、省 base64 体积，而且能保证
+ * 「看到的像素」与「参与比对的像素」是同一份数据 —— 调试视图最怕看到的是
+ * 另一条路径产出的近似图。
+ */
+function InkCanvas({ hex, label }: { hex: string; label: string }) {
+  const ref = useRef<HTMLCanvasElement>(null)
+
+  useEffect(() => {
+    const canvas = ref.current
+    const ctx = canvas?.getContext('2d')
+    if (!canvas || !ctx) return
+
+    const side = 48
+    const bytes = new Uint8Array((side * side) / 8)
+    for (let index = 0; index < bytes.length; index += 1) {
+      // 与后端 mask_hex 对应：每字节两个 hex 字符，高半字节在前
+      bytes[index] = (nibble(hex, index * 2) << 4) | nibble(hex, index * 2 + 1)
+    }
+
+    const image = ctx.createImageData(side, side)
+    for (let pixel = 0; pixel < side * side; pixel += 1) {
+      const set = (bytes[pixel >> 3] >> (pixel % 8)) & 1
+      const value = set ? 0 : 255 // 墨是黑、底是白
+      image.data[pixel * 4] = value
+      image.data[pixel * 4 + 1] = value
+      image.data[pixel * 4 + 2] = value
+      image.data[pixel * 4 + 3] = 255
+    }
+    ctx.putImageData(image, 0, 0)
+  }, [hex])
+
+  return (
+    <canvas
+      ref={ref}
+      width={48}
+      height={48}
+      className="ink-canvas"
+      role="img"
+      aria-label={label}
+    />
+  )
+}
+
+function nibble(hex: string, index: number): number {
+  const code = hex.charCodeAt(index)
+  if (code >= 48 && code <= 57) return code - 48 // 0-9
+  if (code >= 97 && code <= 102) return code - 87 // a-f
+  if (code >= 65 && code <= 70) return code - 55 // A-F
+  return 0
+}
+
+/**
  * 字体识别面板。
  *
  * 图片有两个来源：全局热键抓的剪贴板，或手动选一个文件。
@@ -27,6 +81,8 @@ export function RecognizePanel() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [report, setReport] = useState<RecognizeReport | null>(null)
+  /** 调试模式：让后端把查询图与各候选的 48×48 掩膜一起带回来 */
+  const [debug, setDebug] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
 
   // 结果里每个字体都要有可用的 @font-face，才能用它自己的字形展示名字
@@ -95,8 +151,8 @@ export function RecognizePanel() {
       // 有剪贴板截图就优先用它：那是用户刚刚按热键抓的那一张，
       // 而 image 里可能还留着上一轮选的文件。
       const result = capture
-        ? await api.recognizeFontsFromClipboard(trimmed, 8)
-        : await api.recognizeFonts(image, trimmed, 8)
+        ? await api.recognizeFontsFromClipboard(trimmed, 8, debug)
+        : await api.recognizeFonts(image, trimmed, 8, debug)
       setReport(result)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
@@ -217,6 +273,51 @@ export function RecognizePanel() {
             {busy ? '识别中…' : '开始识别'}
           </button>
         </form>
+
+        {/*
+          调试模式：把「用户图处理后」和「候选渲染处理后」的掩膜都画出来。
+          分数就是两张掩膜的重叠比例 —— 看得到图，才能判断分数为什么高/低。
+        */}
+        <label className="ink-debug-toggle">
+          <input
+            type="checkbox"
+            checked={debug}
+            onChange={(event) => setDebug(event.target.checked)}
+          />
+          <span>调试：显示处理后的墨迹图</span>
+        </label>
+
+        {report?.debug ? (
+          <div className="ink-debug">
+            <figure className="ink-debug-query">
+              <InkCanvas hex={report.debug.query} label="用户图处理后的墨迹" />
+              <figcaption>你的图 · 处理后</figcaption>
+            </figure>
+
+            <div className="ink-debug-list">
+              {report.candidates.slice(0, 4).map((candidate, index) => {
+                const font = fonts.find((item) => item.id === candidate.fontId)
+                return (
+                  <figure key={candidate.fontId}>
+                    <InkCanvas
+                      hex={report.debug?.renderings[index] ?? ''}
+                      label={`候选 ${index + 1} 处理后的墨迹`}
+                    />
+                    <figcaption>
+                      {font?.family ?? candidate.fontId}
+                      <b>{Math.round(candidate.score * 100)}</b>
+                    </figcaption>
+                  </figure>
+                )
+              })}
+            </div>
+          </div>
+        ) : null}
+
+        {/* 调试开关是"下一次识别"的参数；已经出结果时要知道得重跑一遍 */}
+        {debug && report && !report.debug ? (
+          <p className="match-hint">调试已打开：再点一次「开始识别」才会带出墨迹图。</p>
+        ) : null}
 
         {busy ? <p className="match-hint">正在比对本机全部字体…</p> : null}
 

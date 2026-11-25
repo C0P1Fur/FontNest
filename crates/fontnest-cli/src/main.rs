@@ -435,9 +435,11 @@ fn run_recognize(args: &[String]) -> ExitCode {
     let fonts = &library.fonts()[..max.min(library.fonts().len())];
 
     // 连跑多次用来看缓存效果：第 1 次冷，后续应该显著变快
+    // `--debug` 是开关而不是 `--key value`，不能用 flag() 取（它取的是下一个参数）
+    let debug = args.iter().any(|arg| arg == "--debug");
     let mut last = None;
     for round in 1..=repeat {
-        match fontnest_core::recognize(Path::new(image), &text, fonts, top) {
+        match fontnest_core::recognize(Path::new(image), &text, fonts, top, debug) {
             Ok(report) => {
                 if repeat > 1 {
                     println!("第 {round} 次：{}ms", report.elapsed_ms);
@@ -478,7 +480,63 @@ fn run_recognize(args: &[String]) -> ExitCode {
             candidate.aspect_delta
         );
     }
+
+    // 调试模式：把"处理后的用户图"和"处理后的候选渲染"都打出来。
+    // 两者走的是同一条 binarize + normalize 管线，并排看就能回答
+    // 「这个分数是怎么来的、差在哪几格」。App 里给的是同一份掩膜，只是用 canvas 画。
+    if let Some(debug) = report.debug.as_ref() {
+        println!("\n[调试图] 查询掩膜 hex（576 字符 = 48×48 位）：\n{}", debug.query);
+
+        println!("\n[调试图] 用户图归一化后的 48×48 掩膜（# 是有墨）：\n");
+        print_mask(&debug.query);
+
+        for (index, rendering) in debug.renderings.iter().take(2).enumerate() {
+            let family = report
+                .candidates
+                .get(index)
+                .and_then(|candidate| library.font(&candidate.font_id))
+                .map(|font| font.family.clone())
+                .unwrap_or_else(|| "?".to_string());
+            println!("\n[调试图] 候选 #{} · {family} 的渲染掩膜：\n", index + 1);
+            print_mask(rendering);
+        }
+    }
+
     ExitCode::SUCCESS
+}
+
+/// 把 48×48 的 hex 掩膜打印成 ASCII，供 `recognize --debug` 肉眼比对。
+///
+/// 编码规则与 `recognize::mask_hex` 对应：每 8 个像素打包成 1 字节，
+/// 字节的高/低半字节各写成 1 个 hex 字符（高半字节在前）。
+fn print_mask(hex: &str) {
+    const SIDE: usize = 48;
+
+    fn nibble(hex: &[u8], index: usize) -> u8 {
+        match hex.get(index).copied().unwrap_or(b'0') {
+            value @ b'0'..=b'9' => value - b'0',
+            value => value.to_ascii_lowercase().saturating_sub(b'a') + 10,
+        }
+    }
+
+    for y in 0..SIDE {
+        let mut line = String::with_capacity(SIDE);
+        for x in 0..SIDE {
+            let bit = y * SIDE + x;
+            let byte_index = bit / 8;
+            let hi = nibble(hex.as_bytes(), byte_index * 2);
+            let lo = nibble(hex.as_bytes(), byte_index * 2 + 1);
+            let offset = bit % 8;
+            // 低半字节承载字节的低 4 位，高半字节承载高 4 位
+            let set = if offset < 4 {
+                (lo >> offset) & 1
+            } else {
+                (hi >> (offset - 4)) & 1
+            };
+            line.push(if set == 1 { '#' } else { '.' });
+        }
+        println!("{line}");
+    }
 }
 
 fn flag(args: &[String], name: &str) -> Option<String> {

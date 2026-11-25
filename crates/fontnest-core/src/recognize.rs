@@ -54,6 +54,22 @@ pub struct RecognizeReport {
     /// 解析或渲染失败的字体数（损坏文件等）
     pub failed: usize,
     pub elapsed_ms: u128,
+    /// 调试视图。只有显式开启调试时才带上 —— 正常识别不留任何中间产物。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub debug: Option<DebugInk>,
+}
+
+/// 调试视图：查询图与各候选渲染的 48×48 掩膜。
+///
+/// 两者走的是**同一条** binarize + normalize 管线，所以并排看就能直观回答
+/// 「这个 0.62 分是怎么来的、差在哪几格」。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DebugInk {
+    /// 用户图归一化后的掩膜（hex，1 位/像素，48×48 → 576 字符）
+    pub query: String,
+    /// 与 `candidates` 一一对应的候选渲染掩膜；空串表示这个候选没保住掩膜
+    pub renderings: Vec<String>,
 }
 
 /// 一块已经归一化的墨迹
@@ -81,10 +97,11 @@ pub fn recognize(
     text: &str,
     fonts: &[Font],
     limit: usize,
+    debug: bool,
 ) -> Result<RecognizeReport, CoreError> {
     let started = Instant::now();
     let query = load_image_ink(image_path)?;
-    recognize_ink(&query, text, fonts, limit, started)
+    recognize_ink(&query, text, fonts, limit, started, debug)
 }
 
 /// 与 [`recognize`] 相同，但图片来源是**内存里的裸像素**。
@@ -98,10 +115,11 @@ pub fn recognize_rgba(
     text: &str,
     fonts: &[Font],
     limit: usize,
+    debug: bool,
 ) -> Result<RecognizeReport, CoreError> {
     let started = Instant::now();
     let query = load_image_ink_rgba(width, height, rgba)?;
-    recognize_ink(&query, text, fonts, limit, started)
+    recognize_ink(&query, text, fonts, limit, started, debug)
 }
 
 fn recognize_ink(
@@ -110,6 +128,7 @@ fn recognize_ink(
     fonts: &[Font],
     limit: usize,
     started: Instant,
+    debug: bool,
 ) -> Result<RecognizeReport, CoreError> {
 
     // 诊断开关：FONTNEST_DEBUG_INK=1 时打印查询图归一化后的指纹
@@ -127,7 +146,8 @@ fn recognize_ink(
     let unsupported = AtomicUsize::new(0);
     let failed = AtomicUsize::new(0);
 
-    let mut candidates: Vec<MatchCandidate> = fonts
+    // 调试模式下元组第二项保住该候选的掩膜；正常识别是 None，不额外占内存
+    let mut candidates: Vec<(MatchCandidate, Option<Ink>)> = fonts
         .par_iter()
         .filter_map(|font| {
             let Some(bytes) = read_font(Path::new(&font.file_path)) else {
@@ -153,27 +173,34 @@ fn recognize_ink(
             // 用日文/中文字体排版的**拉丁文字**永远匹配不到它自己
             // （自测里 Yu Gothic 名次 0 就是这个原因）。现已移除。
 
-            match render_ink(face, text) {
-                Some(ink) => {
-                    let (iou, aspect_delta) = compare(query, &ink);
-                    Some(MatchCandidate {
-                        font_id: font.id.clone(),
-                        score: (iou - 0.2 * aspect_delta.min(1.0)).max(0.0),
-                        iou,
-                        aspect_delta,
-                    })
-                }
+            let ink = match render_ink(face, text) {
+                Some(ink) => ink,
                 None => {
                     failed.fetch_add(1, Ordering::Relaxed);
-                    None
+                    return None;
                 }
-            }
+            };
+            let (iou, aspect_delta) = compare(query, &ink);
+
+            // 调试模式下要保住每个候选的掩膜，才能把它画出来；
+            // 正常识别一笔都不留 —— 434 个字体各 2.3 KB，白占内存。
+            let kept = if debug { Some(ink) } else { None };
+
+            Some((
+                MatchCandidate {
+                    font_id: font.id.clone(),
+                    score: (iou - 0.2 * aspect_delta.min(1.0)).max(0.0),
+                    iou,
+                    aspect_delta,
+                },
+                kept,
+            ))
         })
         .collect();
 
     candidates.sort_by(|a, b| {
-        b.score
-            .partial_cmp(&a.score)
+        b.0.score
+            .partial_cmp(&a.0.score)
             .unwrap_or(std::cmp::Ordering::Equal)
     });
 
@@ -183,12 +210,25 @@ fn recognize_ink(
         .iter()
         .map(|font| (font.id.as_str(), font.family.as_str()))
         .collect();
-    dedup_by_family(&mut candidates, &family_of);
+    dedup_scored_by_family(&mut candidates, &family_of);
 
     candidates.truncate(limit);
 
+    let debug_ink = if debug {
+        Some(DebugInk {
+            query: mask_hex(&query.mask),
+            renderings: candidates
+                .iter()
+                .map(|(_, ink)| ink.as_ref().map(|ink| mask_hex(&ink.mask)).unwrap_or_default())
+                .collect(),
+        })
+    } else {
+        None
+    };
+
     Ok(RecognizeReport {
-        candidates,
+        candidates: candidates.into_iter().map(|(candidate, _)| candidate).collect(),
+        debug: debug_ink,
         considered: fonts.len(),
         skipped: skipped.load(Ordering::Relaxed),
         unsupported: unsupported.load(Ordering::Relaxed),
@@ -202,9 +242,12 @@ fn recognize_ink(
 /// 输入必须已按分数降序排好 —— 函数保留每族的第一次出现，也就是最高的那个。
 /// 同一个族的 Regular / Bold / Italic 渲染出来是同一套字形设计，分数几乎一样，
 /// 让它们各占一个名额对用户没有任何信息量。
-fn dedup_by_family(candidates: &mut Vec<MatchCandidate>, family_of: &HashMap<&str, &str>) {
+fn dedup_scored_by_family(
+    scored: &mut Vec<(MatchCandidate, Option<Ink>)>,
+    family_of: &HashMap<&str, &str>,
+) {
     let mut seen: HashSet<String> = HashSet::new();
-    candidates.retain(|candidate| {
+    scored.retain(|(candidate, _)| {
         // 找不到族名时退回用 id 当键，保证不同 id 不会被误合并成一个
         let key = match family_of.get(candidate.font_id.as_str()) {
             Some(family) => family.to_lowercase(),
@@ -212,6 +255,26 @@ fn dedup_by_family(candidates: &mut Vec<MatchCandidate>, family_of: &HashMap<&st
         };
         seen.insert(key)
     });
+}
+
+/// 把 48×48 的 0/1 掩膜压成 hex（1 位/像素 → 288 字节 → 576 个字符）。
+///
+/// 调试视图要用它把掩膜送到前端。不直接用 PNG 是为了不引入图片编码依赖 ——
+/// 前端拿 canvas 一画就行，还能保证"看到的就是用于比对的那张掩膜"。
+fn mask_hex(mask: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(NORM * NORM / 4);
+    for chunk in mask.chunks(8) {
+        let mut byte = 0u8;
+        for (bit, value) in chunk.iter().enumerate() {
+            if *value != 0 {
+                byte |= 1 << bit;
+            }
+        }
+        out.push(DIGITS[(byte >> 4) as usize] as char);
+        out.push(DIGITS[(byte & 0x0f) as usize] as char);
+    }
+    out
 }
 
 /// 把一个字体渲染成 PNG —— 用来造测试图，验证整条识别链路。
@@ -718,6 +781,14 @@ mod tests {
         pairs.iter().copied().collect()
     }
 
+    /// 生产用的去重签名带调试掩膜；测试只关心候选本身，包一层。
+    fn dedup(candidates: Vec<MatchCandidate>, map: &HashMap<&str, &str>) -> Vec<MatchCandidate> {
+        let mut scored: Vec<(MatchCandidate, Option<Ink>)> =
+            candidates.into_iter().map(|item| (item, None)).collect();
+        dedup_scored_by_family(&mut scored, map);
+        scored.into_iter().map(|(item, _)| item).collect()
+    }
+
     /// 一个 12 字重的字体族只能占一个名额。
     #[test]
     fn dedup_keeps_best_face_per_family() {
@@ -727,14 +798,15 @@ mod tests {
             ("segoe-i", "Segoe UI"),
             ("inter", "Inter"),
         ]);
-        let mut candidates = vec![
-            cand("segoe-r", 0.95),
-            cand("segoe-b", 0.94),
-            cand("inter", 0.80),
-            cand("segoe-i", 0.79),
-        ];
-
-        dedup_by_family(&mut candidates, &map);
+        let candidates = dedup(
+            vec![
+                cand("segoe-r", 0.95),
+                cand("segoe-b", 0.94),
+                cand("inter", 0.80),
+                cand("segoe-i", 0.79),
+            ],
+            &map,
+        );
 
         let ids: Vec<&str> = candidates.iter().map(|c| c.font_id.as_str()).collect();
         assert_eq!(ids, vec!["segoe-r", "inter"], "同族只留分数最高的第一个");
@@ -744,9 +816,7 @@ mod tests {
     #[test]
     fn dedup_is_case_insensitive_on_family() {
         let map = families(&[("a", "Source Han Sans"), ("b", "source han sans")]);
-        let mut candidates = vec![cand("a", 0.9), cand("b", 0.8)];
-
-        dedup_by_family(&mut candidates, &map);
+        let candidates = dedup(vec![cand("a", 0.9), cand("b", 0.8)], &map);
 
         assert_eq!(candidates.len(), 1);
         assert_eq!(candidates[0].font_id, "a");
@@ -756,9 +826,7 @@ mod tests {
     #[test]
     fn dedup_falls_back_to_id_when_family_unknown() {
         let map = families(&[]);
-        let mut candidates = vec![cand("ghost-1", 0.9), cand("ghost-2", 0.8)];
-
-        dedup_by_family(&mut candidates, &map);
+        let candidates = dedup(vec![cand("ghost-1", 0.9), cand("ghost-2", 0.8)], &map);
 
         assert_eq!(candidates.len(), 2, "不同 id 不该被合并");
     }
@@ -767,9 +835,7 @@ mod tests {
     #[test]
     fn dedup_preserves_ranking_order() {
         let map = families(&[("a", "A"), ("a2", "A"), ("b", "B")]);
-        let mut candidates = vec![cand("b", 0.9), cand("a", 0.8), cand("a2", 0.7)];
-
-        dedup_by_family(&mut candidates, &map);
+        let candidates = dedup(vec![cand("b", 0.9), cand("a", 0.8), cand("a2", 0.7)], &map);
 
         let ids: Vec<&str> = candidates.iter().map(|c| c.font_id.as_str()).collect();
         assert_eq!(ids, vec!["b", "a"]);

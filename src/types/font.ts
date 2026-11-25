@@ -148,6 +148,21 @@ export interface RecognizeReport {
   unsupported: number
   failed: number
   elapsedMs: number
+  /** 调试视图。只有开了调试模式才带上 */
+  debug?: DebugInk
+}
+
+/**
+ * 调试视图：查询图与各候选渲染的 48×48 掩膜。
+ *
+ * 两者走的是同一条 binarize + normalize 管线，并排看就能回答
+ * 「这个分数是怎么来的、差在哪几格」。
+ */
+export interface DebugInk {
+  /** hex，1 位/像素，48×48 = 2304 位 → 576 个字符 */
+  query: string
+  /** 与 candidates 一一对应；空串表示这个候选没保住掩膜 */
+  renderings: string[]
 }
 
 /**

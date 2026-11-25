@@ -627,6 +627,75 @@ kbd {
   line-height: 1.6;
 }
 
+/* ───── 识别调试视图：并排看两张「处理后的墨迹」 ───── */
+
+.ink-debug-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 8px 0 2px;
+  font-size: 11px;
+  color: var(--muted);
+  cursor: pointer;
+  user-select: none;
+}
+
+.ink-debug-toggle input {
+  accent-color: var(--ink);
+}
+
+.ink-debug {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  margin: 6px 0 12px;
+  padding: 10px 0 12px;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  overflow-x: auto;
+}
+
+.ink-debug figure {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+}
+
+.ink-debug figcaption {
+  max-width: 88px;
+  font-size: 10px;
+  color: var(--faint);
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ink-debug figcaption b {
+  margin-left: 4px;
+  color: var(--ink);
+}
+
+.ink-debug-list {
+  display: flex;
+  gap: 10px;
+}
+
+/*
+ * 48×48 的掩膜放大到 88px 显示。必须 pixelated ——
+ * 双线性插值会把「一格有墨 / 没墨」糊成灰边，看起来像另一张图。
+ */
+.ink-canvas {
+  width: 88px;
+  height: 88px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: #fff;
+  image-rendering: pixelated;
+}
+
 .hotkey-hint kbd {
   font: inherit;
   font-size: 10.5px;

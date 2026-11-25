@@ -304,14 +304,17 @@ pub async fn recognize_fonts(
     image: String,
     text: String,
     limit: usize,
+    // 调试模式：额外返回查询图与各候选的 48×48 掩膜，供前端并排展示
+    debug: Option<bool>,
 ) -> Result<RecognizeReport, String> {
+    let debug = debug.unwrap_or(false);
     let fonts = {
         let library = state.library.lock().map_err(|_| lock_error())?;
         library.fonts().to_vec()
     };
 
     tauri::async_runtime::spawn_blocking(move || {
-        fontnest_core::recognize(std::path::Path::new(&image), &text, &fonts, limit)
+        fontnest_core::recognize(std::path::Path::new(&image), &text, &fonts, limit, debug)
     })
     .await
     .map_err(|error| error.to_string())?
@@ -353,7 +356,10 @@ pub async fn recognize_fonts_from_clipboard(
     state: State<'_, AppState>,
     text: String,
     limit: usize,
+    // 调试模式：额外返回查询图与各候选的 48×48 掩膜
+    debug: Option<bool>,
 ) -> Result<RecognizeReport, String> {
+    let debug = debug.unwrap_or(false);
     let (width, height, rgba, fonts) = {
         let library = state.library.lock().map_err(|_| lock_error())?;
         let frame = state
@@ -373,7 +379,7 @@ pub async fn recognize_fonts_from_clipboard(
     };
 
     tauri::async_runtime::spawn_blocking(move || {
-        fontnest_core::recognize_rgba(width, height, &rgba, &text, &fonts, limit)
+        fontnest_core::recognize_rgba(width, height, &rgba, &text, &fonts, limit, debug)
     })
     .await
     .map_err(|error| error.to_string())?
