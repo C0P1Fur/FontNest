@@ -10,6 +10,16 @@ export interface ImageRegion {
 /** 灰度二值化里前景字是深还是浅；`auto` 沿用边框像素的自动判断。 */
 export type MaskPolarity = 'auto' | 'dark' | 'light'
 
+/** 墨迹生成方式：灰度二值化，或按 RGB 与背景色的差异分离。 */
+export type MaskMethod = 'grayscale' | 'color'
+
+export interface MaskOptions {
+  method: MaskMethod
+  polarity: MaskPolarity
+}
+
+export const defaultMaskOptions: MaskOptions = { method: 'grayscale', polarity: 'auto' }
+
 /** 墨迹外接框，坐标相对当前掩膜区域（框选区域）。 */
 export type InkBounds = ImageRegion
 

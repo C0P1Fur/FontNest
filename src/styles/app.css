@@ -598,6 +598,25 @@ kbd {
 
 /* ───── 墨迹确认：识别第一步，先让用户看掩膜、调边框 ───── */
 
+.ink-method {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0 2px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.ink-method select {
+  padding: 3px 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 11px;
+}
+
 .ink-confirm {
   margin: 10px 0 4px;
 }

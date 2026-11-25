@@ -8,7 +8,8 @@ import type {
   RecognizeReport,
 } from '../types/font'
 import { mockFonts } from '../data/mockFonts'
-import type { ImageRegion, InkBounds, InkPreview, MaskPolarity } from './recognizeImage'
+import type { ImageRegion, InkBounds, InkPreview, MaskOptions } from './recognizeImage'
+import { defaultMaskOptions } from './recognizeImage'
 
 /**
  * 前端与 Rust 之间唯一的接缝。
@@ -351,6 +352,7 @@ async function recognizeFonts(
   debug = false,
   region: ImageRegion | null = null,
   inkBox: InkBounds | null = null,
+  options: MaskOptions = defaultMaskOptions,
 ): Promise<RecognizeReport> {
   if (isTauriRuntime) {
     return invokeTauri<RecognizeReport>('recognize_fonts', {
@@ -359,6 +361,7 @@ async function recognizeFonts(
       limit,
       debug,
       region,
+      options,
       inkBox,
     })
   }
@@ -374,9 +377,9 @@ async function recognizeFonts(
 function previewInk(
   image: string,
   region: ImageRegion | null = null,
-  polarity: MaskPolarity = 'auto',
+  options: MaskOptions = defaultMaskOptions,
 ): Promise<InkPreview> {
-  return invokeTauri<InkPreview>('preview_ink', { image, region, polarity })
+  return invokeTauri<InkPreview>('preview_ink', { image, region, options })
 }
 
 /* ───────────── 热键 + 剪贴板截图 ───────────── */

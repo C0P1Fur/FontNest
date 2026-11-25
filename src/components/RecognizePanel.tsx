@@ -4,7 +4,7 @@ import { ensureFace, faceFamily } from '../lib/fontFaces'
 import { api, isTauriRuntime } from '../lib/ipc'
 import { isMacOS } from '../lib/platform'
 import { recognizeImageExtensions, recognizeImageFormats } from '../lib/recognizeImage'
-import type { ImageRegion, InkBounds, InkPreview } from '../lib/recognizeImage'
+import type { ImageRegion, InkBounds, InkPreview, MaskMethod, MaskOptions } from '../lib/recognizeImage'
 import { InkConfirm } from './InkConfirm'
 import { useApp } from '../state/store'
 import { RecognizeRegion } from './RecognizeRegion'
@@ -93,6 +93,8 @@ export function RecognizePanel() {
   /** 用户调整后的墨迹边框（相对框选区域）。null 表示沿用检测到的外接框。 */
   const [inkBox, setInkBox] = useState<InkBounds | null>(null)
   const [inkBusy, setInkBusy] = useState(false)
+  /** 墨迹生成方式。 */
+  const [method, setMethod] = useState<MaskMethod>('grayscale')
   /** 调试模式：带回原生精排画布。 */
   const [debug, setDebug] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
@@ -219,7 +221,7 @@ export function RecognizePanel() {
     setReport(null)
     try {
       const result = image
-        ? await api.recognizeFonts(image.path, text, 8, debug, region, inkBox)
+        ? await api.recognizeFonts(image.path, text, 8, debug, region, inkBox, maskOptions)
         : await api.recognizeFontsFromClipboard(text, 8, debug)
       if (isCurrentSource()) setReport(result)
     } catch (cause) {
@@ -232,10 +234,10 @@ export function RecognizePanel() {
   /**
    * 第一步：先生成墨迹让用户确认。
    *
-   * 这一步不需要输入文字 —— 掩膜只取决于图片和框选区域。
+   * 这一步不需要输入文字 —— 掩膜只取决于图片、框选区域和生成方式。
    * 用户确认（必要时调整边框）之后，才带着 `inkBox` 去匹配字符。
    */
-  async function prepare() {
+  async function prepareWith(options: MaskOptions) {
     if (!image || inkBusy) return
 
     const requested = image.path
@@ -243,7 +245,7 @@ export function RecognizePanel() {
     setError(null)
     setReport(null)
     try {
-      const preview = await api.previewInk(requested, region)
+      const preview = await api.previewInk(requested, region, options)
       // 生成期间用户可能换了图或关了面板，迟到的结果要丢掉
       if (useApp.getState().recognizeImage?.path !== requested) return
       setInk(preview)
@@ -255,6 +257,21 @@ export function RecognizePanel() {
     } finally {
       setInkBusy(false)
     }
+  }
+
+  const maskOptions: MaskOptions = { method, polarity: 'auto' }
+
+  async function prepare() {
+    await prepareWith(maskOptions)
+  }
+
+  /** 换生成方式：已经出过墨迹就立刻按新方式重算，让用户直接看到差别。 */
+  function changeMethod(next: MaskMethod) {
+    setMethod(next)
+    setInk(null)
+    setInkBox(null)
+    setReport(null)
+    if (ink) void prepareWith({ ...maskOptions, method: next })
   }
 
   return (
@@ -370,6 +387,21 @@ export function RecognizePanel() {
             FontNest。
           </p>
         )}
+
+        {/* 墨迹怎么生成由用户决定：灰度压成一维亮度，颜色法保留三个分量 */}
+        {image ? (
+          <label className="ink-method">
+            <span>墨迹方式</span>
+            <select
+              value={method}
+              disabled={busy || inkBusy}
+              onChange={(event) => changeMethod(event.target.value as MaskMethod)}
+            >
+              <option value="grayscale">灰度二值化</option>
+              <option value="color">RGB 相似颜色</option>
+            </select>
+          </label>
+        ) : null}
 
         {/*
           两步走：先出墨迹让用户确认（这一步不需要输入文字），

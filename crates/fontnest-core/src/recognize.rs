@@ -82,6 +82,17 @@ pub struct DebugInk {
     pub renderings: Vec<String>,
 }
 
+/// 墨迹（掩膜）的生成方式。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MaskMethod {
+    /// 灰度 + 全局 Otsu 二值化。
+    #[default]
+    Grayscale,
+    /// RGB 相似颜色：与背景色差异足够大的像素算墨。彩色背景、彩色字用这个更准。
+    Color,
+}
+
 /// 灰度二值化里，前景字是深还是浅。`Auto` 沿用边框像素的自动判断。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -92,6 +103,14 @@ pub enum MaskPolarity {
     Dark,
     /// 字比背景亮
     Light,
+}
+
+/// 生成墨迹的参数，由界面上的两个选项决定。
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MaskOptions {
+    pub method: MaskMethod,
+    pub polarity: MaskPolarity,
 }
 
 /// 墨迹外接框。坐标相对当前掩膜区域（也就是框选区域）的左上角。
@@ -147,7 +166,16 @@ pub fn recognize(
     limit: usize,
     debug: bool,
 ) -> Result<RecognizeReport, CoreError> {
-    recognize_region(image_path, text, fonts, limit, debug, None, None)
+    recognize_region(
+        image_path,
+        text,
+        fonts,
+        limit,
+        debug,
+        None,
+        MaskOptions::default(),
+        None,
+    )
 }
 
 /// Coordinates in the original image after its EXIF orientation is applied.
@@ -179,6 +207,8 @@ pub fn recognize_region(
     limit: usize,
     debug: bool,
     region: Option<ImageRegion>,
+    // 墨迹生成方式（灰度二值化 / RGB 相似颜色）与深浅
+    options: MaskOptions,
     // 用户确认过的墨迹边框（相对框选区域）。给了就只比这一块，所见即所比。
     ink_box: Option<InkBounds>,
 ) -> Result<RecognizeReport, CoreError> {
@@ -188,7 +218,7 @@ pub fn recognize_region(
         Some(region) => region.crop(image)?,
         None => image,
     };
-    let query = process_image(image, ink_box)?;
+    let query = process_image(image, ink_box, options)?;
     recognize_ink(query, text, fonts, limit, started, debug)
 }
 
@@ -198,7 +228,7 @@ pub fn recognize_region(
 pub fn ink_preview(
     image_path: &Path,
     region: Option<ImageRegion>,
-    polarity: MaskPolarity,
+    options: MaskOptions,
 ) -> Result<InkPreview, CoreError> {
     let image = decode_image(image_path)?;
     let (width, height) = (image.width(), image.height());
@@ -206,7 +236,7 @@ pub fn ink_preview(
         Some(region) => region.crop(image)?,
         None => image,
     };
-    let built = build_mask(&image, polarity)?;
+    let built = build_mask(&image, options)?;
     let png = mask_png(&built.mask)?;
     Ok(InkPreview {
         png: base64(&png),
@@ -593,14 +623,15 @@ fn load_image_ink_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<GrayImage
     validate_dimensions(width, height)?;
     let buffer = image::RgbaImage::from_raw(width, height, rgba.to_vec())
         .ok_or_else(|| CoreError::Invalid("像素数据与尺寸不匹配".to_string()))?;
-    process_image(image::DynamicImage::ImageRgba8(buffer), None)
+    process_image(image::DynamicImage::ImageRgba8(buffer), None, MaskOptions::default())
 }
 
 fn process_image(
     image: image::DynamicImage,
     ink_box: Option<InkBounds>,
+    options: MaskOptions,
 ) -> Result<GrayImage, CoreError> {
-    let built = build_mask(&image, MaskPolarity::Auto)?;
+    let built = build_mask(&image, options)?;
 
     // 用户确认的边框只用来**排除**框外内容；框内仍然要收紧到墨迹本身，
     // 否则边框里多留的空白会被当成参考画布的一部分，对齐和评分都会偏。
@@ -621,7 +652,7 @@ fn process_image(
 
 /// 算出满尺寸掩膜和墨迹外接框。故意不裁剪 —— 预览要显示整块区域，
 /// 让用户看到"哪些被算成了墨"，才谈得上确认。
-fn build_mask(image: &image::DynamicImage, polarity: MaskPolarity) -> Result<InkMask, CoreError> {
+fn build_mask(image: &image::DynamicImage, options: MaskOptions) -> Result<InkMask, CoreError> {
     let luma = image.to_luma8();
     let (width, height) = luma.dimensions();
     let alpha = image.to_luma_alpha8();
@@ -637,12 +668,15 @@ fn build_mask(image: &image::DynamicImage, polarity: MaskPolarity) -> Result<Ink
             dst[0] = if pixel[1] > 102 { 255 } else { 0 };
         }
         (buffer, None)
+    } else if options.method == MaskMethod::Color {
+        // 颜色法只看"离背景色多远"，没有深浅之分，所以不给极性
+        (color_mask(image), None)
     } else {
         let (bits, resolved) = binarize_with(
             luma.as_raw(),
             width as usize,
             height as usize,
-            polarity,
+            options.polarity,
         )
         .ok_or_else(|| CoreError::Invalid("图里没有找到文字".to_string()))?;
         let mut buffer = luma.clone();
@@ -659,6 +693,69 @@ fn build_mask(image: &image::DynamicImage, polarity: MaskPolarity) -> Result<Ink
         bounds,
         polarity: resolved,
     })
+}
+
+/// RGB 相似颜色法：与背景色的距离超过阈值的像素算墨。
+///
+/// 灰度的 Otsu 把颜色压成一维亮度，彩色字压在彩色底上会整片糊在一起；
+/// 这里保留三个分量，先估出背景色，再按"离背景多远"分离前景。
+fn color_mask(image: &image::DynamicImage) -> GrayImage {
+    let rgb = image.to_rgb8();
+    let (width, height) = rgb.dimensions();
+    let background = border_color(&rgb);
+
+    let mut distances = Vec::with_capacity((width * height) as usize);
+    let mut max = 0f32;
+    for pixel in rgb.pixels() {
+        let dr = f32::from(pixel[0]) - f32::from(background[0]);
+        let dg = f32::from(pixel[1]) - f32::from(background[1]);
+        let db = f32::from(pixel[2]) - f32::from(background[2]);
+        let distance = (dr * dr + dg * dg + db * db).sqrt();
+        max = max.max(distance);
+        distances.push(distance);
+    }
+
+    // 归一化到 0..255 就能直接复用 Otsu 找阈值
+    let scale = if max > 0.0 { 255.0 / max } else { 0.0 };
+    let normalized: Vec<u8> = distances
+        .iter()
+        .map(|distance| (distance * scale).round().clamp(0.0, 255.0) as u8)
+        .collect();
+    let threshold = otsu(&normalized);
+
+    let mut gray = GrayImage::new(width, height);
+    for (x, y, pixel) in gray.enumerate_pixels_mut() {
+        let index = (y * width + x) as usize;
+        pixel[0] = if normalized[index] > threshold { 255 } else { 0 };
+    }
+    gray
+}
+
+/// 用四条边的**中位数**估计背景色。
+///
+/// 用中位数而不是均值：照片背景里只要有一角是别的颜色，均值就会被拽偏。
+fn border_color(rgb: &image::RgbImage) -> [u8; 3] {
+    let (width, height) = rgb.dimensions();
+    if width == 0 || height == 0 {
+        return [255; 3];
+    }
+
+    let mut samples: Vec<[u8; 3]> = Vec::new();
+    for x in 0..width {
+        samples.push(rgb.get_pixel(x, 0).0);
+        samples.push(rgb.get_pixel(x, height - 1).0);
+    }
+    for y in 0..height {
+        samples.push(rgb.get_pixel(0, y).0);
+        samples.push(rgb.get_pixel(width - 1, y).0);
+    }
+
+    let median = |index: usize| -> u8 {
+        let mut values: Vec<u8> = samples.iter().map(|pixel| pixel[index]).collect();
+        values.sort_unstable();
+        values[values.len() / 2]
+    };
+    [median(0), median(1), median(2)]
 }
 
 fn ink_bounds(mask: &GrayImage) -> Option<InkBounds> {
@@ -1183,7 +1280,7 @@ mod tests {
         }
         image.save(&path).unwrap();
 
-        let preview = ink_preview(&path, None, MaskPolarity::Auto);
+        let preview = ink_preview(&path, None, MaskOptions::default());
         std::fs::remove_file(path).unwrap();
 
         let preview = preview.unwrap();
@@ -1215,7 +1312,7 @@ mod tests {
         }
         let source = image::DynamicImage::ImageRgba8(image);
 
-        let both = process_image(source.clone(), None).unwrap();
+        let both = process_image(source.clone(), None, MaskOptions::default()).unwrap();
         let only_left = process_image(
             source,
             Some(InkBounds {
@@ -1224,11 +1321,50 @@ mod tests {
                 width: 30,
                 height: 20,
             }),
+            MaskOptions::default(),
         )
         .unwrap();
 
         assert_eq!(both.width(), 46, "不给边框时用检测到的外接框");
         assert_eq!(only_left.width(), 1, "给了边框就只留框内的那条");
+    }
+
+    /// 背景和字几乎同亮度、但颜色差别极大：灰度法分不开，颜色法能。
+    #[test]
+    fn color_method_separates_text_that_grayscale_cannot() {
+        let mut image = image::RgbImage::from_pixel(60, 30, image::Rgb([255, 0, 0]));
+        for x in 20..40 {
+            for y in 10..20 {
+                image.put_pixel(x, y, image::Rgb([0, 130, 0]));
+            }
+        }
+        let source = image::DynamicImage::ImageRgb8(image);
+
+        let color = build_mask(
+            &source,
+            MaskOptions {
+                method: MaskMethod::Color,
+                polarity: MaskPolarity::Auto,
+            },
+        )
+        .unwrap();
+
+        assert_eq!(
+            color.bounds,
+            InkBounds {
+                x: 20,
+                y: 10,
+                width: 20,
+                height: 10
+            }
+        );
+        // 颜色法没有"深浅"之说
+        assert_eq!(color.polarity, None);
+        // 恰好是那 20×10 个像素
+        assert_eq!(
+            color.mask.as_raw().iter().filter(|&&value| value == 255).count(),
+            200
+        );
     }
 
     #[test]
@@ -1256,7 +1392,7 @@ mod tests {
             width: 16,
             height: 14,
         };
-        let ink = process_image(region.crop(image.clone()).unwrap(), None).unwrap();
+        let ink = process_image(region.crop(image.clone()).unwrap(), None, MaskOptions::default()).unwrap();
         assert_eq!(ink.dimensions(), (1, 8));
         assert!(ImageRegion { width: 0, ..region }
             .crop(image.clone())
@@ -1272,7 +1408,7 @@ mod tests {
                 image.put_pixel(x, y, image::Luma([0]));
             }
         }
-        let ink = process_image(image::DynamicImage::ImageLuma8(image), None).unwrap();
+        let ink = process_image(image::DynamicImage::ImageLuma8(image), None, MaskOptions::default()).unwrap();
         assert_eq!(ink.dimensions(), (2963, 10));
         assert_eq!(
             ink.as_raw().iter().filter(|&&value| value == 255).count(),
