@@ -99,7 +99,7 @@ export function RecognizePanel() {
   }, [open, image, capture])
 
   useEffect(() => {
-    if (!open || !image?.fromDrop) {
+    if (!open || !image) {
       setOcrStatus(null)
       return
     }
@@ -309,7 +309,7 @@ export function RecognizePanel() {
           </button>
         </form>
 
-        {image?.fromDrop && ocrStatus ? (
+        {image && ocrStatus ? (
           <p className="match-hint" role="status">
             {{
               loading: '正在读取截图文字…也可以直接输入。',
