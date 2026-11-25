@@ -1,14 +1,8 @@
-//! 字体识别：渲染—模板匹配。
-//!
-//! 前提是**知道图里画的是什么字**。给定文本，把每个候选字体渲染成同样的文本，
-//! 两边都归一化到固定方框后算墨迹重叠度（IoU），按相似度排序。
-//!
-//! 为什么不用机器学习：在"已知文本 + 候选集有限"的前提下，模板匹配的准确率已经
-//! 足够，而且完全可解释 —— 分数就是"两块墨迹的重叠比例"，没有任何黑盒。
-//!
-//! 与传统字体识别服务的根本区别：它们比的是商业字库（认出来你也买不到），
-//! 我们比的是**这台机器上的所有字体**，包括还没安装的。
+//! 本地字体识别：全库粗筛、有限对齐和形状精排。
 
+mod shape;
+
+use image::{GrayImage, ImageDecoder, ImageReader};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -21,23 +15,31 @@ use crate::assess::{Assessment, Reason};
 use crate::library::CoreError;
 use crate::model::Font;
 
-/// 归一化后的边长。48 是经验值：再小丢字形细节，再大对手机截图没有增益。
 const NORM: usize = 48;
-
-/// 渲染画布。够宽能放下 20 个字符，够高能放下上下伸部。
-const CANVAS_W: usize = 900;
-const CANVAS_H: usize = 160;
-const BASELINE: usize = 118;
-const RENDER_PX: f32 = 72.0;
+const RENDER_PX: f32 = 96.0;
+const MAX_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
+const MAX_IMAGE_PIXELS: u64 = 20_000_000;
+const MAX_IMAGE_SIDE: u32 = 10_000;
+const WORK_SIDE: u32 = 2048;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MatchCandidate {
     pub font_id: String,
-    /// 最终得分：IoU 扣除宽高比惩罚
+    /// 精排形状分数（0–1）。
     pub score: f32,
     pub iou: f32,
     pub aspect_delta: f32,
+    #[serde(default)]
+    pub contour: f32,
+    #[serde(default)]
+    pub structure: f32,
+    #[serde(default)]
+    pub projection: f32,
+    #[serde(default)]
+    pub tracking: f32,
+    #[serde(default)]
+    pub instance_index: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -46,6 +48,10 @@ pub struct RecognizeReport {
     pub candidates: Vec<MatchCandidate>,
     /// 参与比对的字体数
     pub considered: usize,
+    #[serde(default)]
+    pub eligible: usize,
+    #[serde(default)]
+    pub refined: usize,
     /// 因不含所需字形而跳过的字体数
     pub skipped: usize,
     /// **读不懂**该字体的 cmap（不支持的子表格式、表目录损坏）。
@@ -59,39 +65,15 @@ pub struct RecognizeReport {
     pub debug: Option<DebugInk>,
 }
 
-/// 调试视图：查询图与各候选渲染的 48×48 掩膜。
-///
-/// 两者走的是**同一条** binarize + normalize 管线，所以并排看就能直观回答
-/// 「这个 0.62 分是怎么来的、差在哪几格」。
+/// 调试用的 48×48 缩略图，保留原有 IPC 编码。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DebugInk {
-    /// 用户图归一化后的掩膜（hex，1 位/像素，48×48 → 576 字符）
     pub query: String,
-    /// 与 `candidates` 一一对应的候选渲染掩膜；空串表示这个候选没保住掩膜
     pub renderings: Vec<String>,
 }
 
-/// 一块已经归一化的墨迹
-struct Ink {
-    /// NORM × NORM，1 = 有墨
-    mask: Vec<u8>,
-    /// 裁切后墨迹的 宽/高
-    aspect: f32,
-}
-
-/* ───────────── 对外入口 ───────────── */
-
-/// 用已知文本，在 `fonts` 里找与图片最像的字体。
-///
-/// **曾经试过两级粗筛（先按字宽签名砍到 96 个），已撤除。**
-/// 原因不是没变快，而是**不可靠**：签名用 `总步进宽度 / (ascender−descender)`，
-/// 截图侧的宽高比来自真实墨迹框，两者不是同一个量，排序不单调 ——
-/// 实测把正解 Georgia 直接挤出了候选。
-/// 会静默丢掉正确答案的加速，比慢 5 秒糟糕得多。
-///
-/// 正确的两级做法需要**字形级包围盒**（loca + glyf 头部，仍然不用栅格化），
-/// 让两侧都基于"真实墨迹框"比较。这条路待验证，见 docs/BACKEND.md。
+/// 在本地字库中以已知文本匹配图片文件。
 pub fn recognize(
     image_path: &Path,
     text: &str,
@@ -101,7 +83,7 @@ pub fn recognize(
 ) -> Result<RecognizeReport, CoreError> {
     let started = Instant::now();
     let query = load_image_ink(image_path)?;
-    recognize_ink(&query, text, fonts, limit, started, debug)
+    recognize_ink(query, text, fonts, limit, started, debug)
 }
 
 /// 与 [`recognize`] 相同，但图片来源是**内存里的裸像素**。
@@ -119,122 +101,181 @@ pub fn recognize_rgba(
 ) -> Result<RecognizeReport, CoreError> {
     let started = Instant::now();
     let query = load_image_ink_rgba(width, height, rgba)?;
-    recognize_ink(&query, text, fonts, limit, started, debug)
+    recognize_ink(query, text, fonts, limit, started, debug)
 }
 
 fn recognize_ink(
-    query: &Ink,
+    query: GrayImage,
     text: &str,
     fonts: &[Font],
     limit: usize,
     started: Instant,
     debug: bool,
 ) -> Result<RecognizeReport, CoreError> {
-
-    // 诊断开关：FONTNEST_DEBUG_INK=1 时打印查询图归一化后的指纹
+    validate_text(text)?;
+    let reference = shape::Reference::new(query);
     if std::env::var_os("FONTNEST_DEBUG_INK").is_some() {
-        let ink: usize = query.mask.iter().filter(|&&value| value == 1).count();
         eprintln!(
-            "[debug] 查询图：墨迹 {ink}/{} 格，宽高比 {:.3}",
-            NORM * NORM,
-            query.aspect
+            "[debug] 查询墨迹：{}×{}，宽高比 {:.3}",
+            reference.mask.width(),
+            reference.mask.height(),
+            shape::aspect(&reference.mask)
         );
     }
-
-
     let skipped = AtomicUsize::new(0);
     let unsupported = AtomicUsize::new(0);
     let failed = AtomicUsize::new(0);
-
-    // 调试模式下元组第二项保住该候选的掩膜；正常识别是 None，不额外占内存
-    let mut candidates: Vec<(MatchCandidate, Option<Ink>)> = fonts
+    let mut screened: Vec<_> = fonts
         .par_iter()
         .filter_map(|font| {
-            let Some(bytes) = read_font(Path::new(&font.file_path)) else {
+            let bytes = read_font(Path::new(&font.file_path)).or_else(|| {
                 failed.fetch_add(1, Ordering::Relaxed);
-                return None;
-            };
-
-            // 唯一的判断入口。成功时把 face 一并拿回来，判断和渲染共用同一个解析器。
+                None
+            })?;
             let face = match crate::assess::assess(&bytes, font.collection_index, text) {
                 Assessment::Ready(face) => face,
                 Assessment::Rejected(reason) => {
                     match reason {
-                        Reason::NoFace => unsupported.fetch_add(1, Ordering::Relaxed),
-                        Reason::MissingGlyphs { .. } => skipped.fetch_add(1, Ordering::Relaxed),
-                    };
+                        Reason::NoFace => &unsupported,
+                        Reason::MissingGlyphs { .. } => &skipped,
+                    }
+                    .fetch_add(1, Ordering::Relaxed);
                     return None;
                 }
             };
-
-            // 注：这里曾经有一条"拉丁查询跳过中日韩字体"的闸门。
-            // 它在 fontdue 时代是为了省解析时间（一个中文字体 3.5 秒），
-            // 但换成 swash 惰性解析后这个理由消失了，而它带来一个真实缺陷：
-            // 用日文/中文字体排版的**拉丁文字**永远匹配不到它自己
-            // （自测里 Yu Gothic 名次 0 就是这个原因）。现已移除。
-
-            let ink = match render_ink(face, text) {
-                Some(ink) => ink,
-                None => {
-                    failed.fetch_add(1, Ordering::Relaxed);
-                    return None;
-                }
+            let count = face.instances().len();
+            let instances = if count <= 6 {
+                (0..count).collect::<Vec<_>>()
+            } else {
+                (0..6).map(|i| (i * (count - 1) + 2) / 5).collect()
             };
-            let (iou, aspect_delta) = compare(query, &ink);
+            let best = std::iter::once(None)
+                .chain(instances.into_iter().map(Some))
+                .filter_map(|instance| {
+                    let mask = render_ink(face, text, 0.0, instance)?;
+                    Some((reference.coarse_cost(&mask), instance))
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0));
+            if best.is_none() {
+                failed.fetch_add(1, Ordering::Relaxed);
+            }
+            best.map(|(cost, instance)| (cost, font, instance))
+        })
+        .collect();
 
-            // 调试模式下要保住每个候选的掩膜，才能把它画出来；
-            // 正常识别一笔都不留 —— 434 个字体各 2.3 KB，白占内存。
-            let kept = if debug { Some(ink) } else { None };
+    screened.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.id.cmp(&b.1.id)));
+    let eligible = screened.len();
+    // Keep enough candidates for the requested output, even if one family has many faces.
+    let target_families = limit.min(120);
+    let mut families = HashSet::new();
+    let shortlist = screened
+        .iter()
+        .take(120)
+        .enumerate()
+        .find_map(|(i, (_, font, _))| {
+            families.insert(font.family.to_lowercase());
+            (i + 1 >= 60 && families.len() >= target_families).then_some(i + 1)
+        })
+        .unwrap_or(eligible.min(120));
+    screened.truncate(shortlist);
 
+    let tracking: &[f32] = if shape::separated(&reference.mask, text) {
+        &[0.0, -1.5, 1.5, -3.0, 3.0]
+    } else {
+        &[0.0, -3.0, 3.0]
+    };
+
+    let mut candidates: Vec<_> = screened
+        .par_iter()
+        .filter_map(|(_, font, instance)| {
+            let best = read_font(Path::new(&font.file_path)).and_then(|bytes| {
+                let Assessment::Ready(face) =
+                    crate::assess::assess(&bytes, font.collection_index, text)
+                else {
+                    return None;
+                };
+                tracking
+                    .iter()
+                    .filter_map(|&spacing| {
+                        let mask = render_ink(face, text, spacing, *instance)?;
+                        Some((reference.refine(&mask, text), spacing))
+                    })
+                    .reduce(|best, trial| {
+                        if trial.0.score > best.0.score {
+                            trial
+                        } else {
+                            best
+                        }
+                    })
+            });
+            let Some((fit, spacing)) = best else {
+                failed.fetch_add(1, Ordering::Relaxed);
+                return None;
+            };
             Some((
                 MatchCandidate {
                     font_id: font.id.clone(),
-                    score: (iou - 0.2 * aspect_delta.min(1.0)).max(0.0),
-                    iou,
-                    aspect_delta,
+                    score: fit.score,
+                    iou: fit.overlap,
+                    aspect_delta: fit.aspect_delta,
+                    contour: fit.contour,
+                    structure: fit.structure,
+                    projection: fit.projection,
+                    tracking: spacing,
+                    instance_index: *instance,
                 },
-                kept,
+                debug.then(|| debug_hex(&fit.fitted)),
             ))
         })
         .collect();
 
     candidates.sort_by(|a, b| {
         b.0.score
-            .partial_cmp(&a.0.score)
-            .unwrap_or(std::cmp::Ordering::Equal)
+            .total_cmp(&a.0.score)
+            .then_with(|| a.0.font_id.cmp(&b.0.font_id))
     });
-
-    // 按族去重要在截断**之前**：否则一个 12 字重的系统字体会把 8 个名额全占满，
-    // 第 9 名的其它字体永远显示不出来 —— 用户会得出"它只认得已安装字体"的错觉。
-    let family_of: HashMap<&str, &str> = fonts
+    let family_of = fonts
         .iter()
-        .map(|font| (font.id.as_str(), font.family.as_str()))
+        .map(|f| (f.id.as_str(), f.family.as_str()))
         .collect();
     dedup_scored_by_family(&mut candidates, &family_of);
-
     candidates.truncate(limit);
-
-    let debug_ink = if debug {
-        Some(DebugInk {
-            query: mask_hex(&query.mask),
-            renderings: candidates
-                .iter()
-                .map(|(_, ink)| ink.as_ref().map(|ink| mask_hex(&ink.mask)).unwrap_or_default())
-                .collect(),
-        })
-    } else {
-        None
-    };
+    let debug = debug.then(|| DebugInk {
+        query: debug_hex(&reference.target),
+        renderings: candidates
+            .iter_mut()
+            .map(|(_, mask)| mask.take().unwrap_or_default())
+            .collect(),
+    });
 
     Ok(RecognizeReport {
-        candidates: candidates.into_iter().map(|(candidate, _)| candidate).collect(),
-        debug: debug_ink,
+        candidates: candidates
+            .into_iter()
+            .map(|(candidate, _)| candidate)
+            .collect(),
         considered: fonts.len(),
+        eligible,
+        refined: shortlist,
         skipped: skipped.load(Ordering::Relaxed),
         unsupported: unsupported.load(Ordering::Relaxed),
         failed: failed.load(Ordering::Relaxed),
         elapsed_ms: started.elapsed().as_millis(),
+        debug,
     })
+}
+
+fn validate_text(text: &str) -> Result<(), CoreError> {
+    if text.chars().count() > 160
+        || text
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+        || !text.chars().any(|c| !c.is_whitespace())
+    {
+        return Err(CoreError::Invalid(
+            "请输入一行原文（1–160 个字符，无换行或控制字符）".to_string(),
+        ));
+    }
+    Ok(())
 }
 
 /// 同一字体族只保留分数最高的那个候选。
@@ -243,7 +284,7 @@ fn recognize_ink(
 /// 同一个族的 Regular / Bold / Italic 渲染出来是同一套字形设计，分数几乎一样，
 /// 让它们各占一个名额对用户没有任何信息量。
 fn dedup_scored_by_family(
-    scored: &mut Vec<(MatchCandidate, Option<Ink>)>,
+    scored: &mut Vec<(MatchCandidate, Option<String>)>,
     family_of: &HashMap<&str, &str>,
 ) {
     let mut seen: HashSet<String> = HashSet::new();
@@ -290,13 +331,17 @@ pub fn render_png(
     let face = match crate::assess::assess(&bytes, collection_index, text) {
         Assessment::Ready(face) => face,
         Assessment::Rejected(reason) => {
-            return Err(CoreError::Invalid(format!("字体不可用于渲染：{}", reason.label())))
+            return Err(CoreError::Invalid(format!(
+                "字体不可用于渲染：{}",
+                reason.label()
+            )))
         }
     };
-    let canvas = rasterize(face, text);
-
-    let image = image::GrayImage::from_raw(CANVAS_W as u32, CANVAS_H as u32, canvas)
-        .ok_or_else(|| CoreError::Invalid("画布尺寸不匹配".to_string()))?;
+    validate_text(text)?;
+    let mask = render_ink(face, text, 0.0, None)
+        .ok_or_else(|| CoreError::Invalid("无法生成字体墨迹".to_string()))?;
+    let mut image = GrayImage::new(mask.width() + 32, mask.height() + 32);
+    image::imageops::replace(&mut image, &mask, 16, 16);
     image
         .save(out_path)
         .map_err(|error| CoreError::Io(format!("写出图片失败：{error}")))
@@ -304,27 +349,77 @@ pub fn render_png(
 
 /* ───────────── 图片侧 ───────────── */
 
-fn load_image_ink(path: &Path) -> Result<Ink, CoreError> {
-    let image = image::open(path)
-        .map_err(|error| CoreError::Io(format!("打不开图片 {}：{error}", path.display())))?
-        .to_luma8();
-    ink_from_luma(image)
+fn validate_dimensions(width: u32, height: u32) -> Result<(), CoreError> {
+    if width < 2
+        || height < 2
+        || width.max(height) > MAX_IMAGE_SIDE
+        || u64::from(width) * u64::from(height) > MAX_IMAGE_PIXELS
+    {
+        return Err(CoreError::Invalid(
+            "图片须为 2–10000 像素每边，且不超过 2000 万像素".to_string(),
+        ));
+    }
+    Ok(())
 }
 
-fn load_image_ink_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<Ink, CoreError> {
+fn load_image_ink(path: &Path) -> Result<GrayImage, CoreError> {
+    let error = |detail: &dyn std::fmt::Display| {
+        CoreError::Io(format!("打不开图片 {}：{detail}", path.display()))
+    };
+    let file = std::fs::File::open(path).map_err(|e| error(&e))?;
+    let meta = file.metadata().map_err(|e| error(&e))?;
+    if !meta.is_file() || meta.len() > MAX_IMAGE_BYTES {
+        return Err(CoreError::Invalid(
+            "请选择不超过 20 MiB 的图片文件".to_string(),
+        ));
+    }
+    let mut reader = ImageReader::new(std::io::BufReader::new(file))
+        .with_guessed_format()
+        .map_err(|e| error(&e))?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_IMAGE_SIDE);
+    limits.max_image_height = Some(MAX_IMAGE_SIDE);
+    reader.limits(limits);
+    let mut decoder = reader.into_decoder().map_err(|e| error(&e))?;
+    let (width, height) = decoder.dimensions();
+    validate_dimensions(width, height)?;
+    let orientation = decoder.orientation().map_err(|e| error(&e))?;
+    let mut image = image::DynamicImage::from_decoder(decoder).map_err(|e| error(&e))?;
+    image.apply_orientation(orientation);
+    process_image(image)
+}
+
+fn load_image_ink_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<GrayImage, CoreError> {
+    validate_dimensions(width, height)?;
     let buffer = image::RgbaImage::from_raw(width, height, rgba.to_vec())
         .ok_or_else(|| CoreError::Invalid("像素数据与尺寸不匹配".to_string()))?;
-    ink_from_luma(image::DynamicImage::ImageRgba8(buffer).to_luma8())
+    process_image(image::DynamicImage::ImageRgba8(buffer))
 }
 
-/// 两种来源（文件 / 剪贴板裸像素）最后都汇到这里，保证归一化只有一条路径。
-fn ink_from_luma(image: image::GrayImage) -> Result<Ink, CoreError> {
-    let (width, height) = image.dimensions();
-    let mask = binarize(image.as_raw(), width as usize, height as usize)
-        .ok_or_else(|| CoreError::Invalid("图里没有找到文字".to_string()))?;
-
-    normalize(&mask, width as usize, height as usize)
-        .ok_or_else(|| CoreError::Invalid("图里没有找到文字".to_string()))
+fn process_image(mut image: image::DynamicImage) -> Result<GrayImage, CoreError> {
+    if image.width().max(image.height()) > WORK_SIDE {
+        image = image.thumbnail(WORK_SIDE, WORK_SIDE);
+    }
+    let mut luma = image.to_luma8();
+    let (width, height) = luma.dimensions();
+    let alpha = image.to_luma_alpha8();
+    let transparent = alpha.pixels().filter(|p| p[1] < 242).count();
+    // A substantial transparent background makes alpha a more reliable mask than RGB.
+    if transparent * 50 > luma.len()
+        && alpha.pixels().any(|p| p[1] <= 102)
+        && alpha.pixels().any(|p| p[1] >= 242)
+    {
+        for (dst, pixel) in luma.pixels_mut().zip(alpha.pixels()) {
+            dst[0] = if pixel[1] > 102 { 255 } else { 0 };
+        }
+    } else {
+        let mask = binarize(luma.as_raw(), width as usize, height as usize)
+            .expect("decoded images have positive dimensions");
+        for (dst, set) in luma.pixels_mut().zip(mask) {
+            dst[0] = set * 255;
+        }
+    }
+    shape::tight(&luma).ok_or_else(|| CoreError::Invalid("图里没有找到文字".to_string()))
 }
 
 /// 把剪贴板里的裸像素缩成一张小预览图（PNG 字节）。
@@ -432,8 +527,7 @@ fn otsu(raw: &[u8]) -> u8 {
         let mean_foreground = (sum - sum_background) as f64 / weight_foreground as f64;
         let delta = mean_background - mean_foreground;
 
-        let variance =
-            weight_background as f64 * weight_foreground as f64 * delta * delta;
+        let variance = weight_background as f64 * weight_foreground as f64 * delta * delta;
         if variance > best_variance {
             best_variance = variance;
             // 取两类均值的中间值作为阈值，而不是直接用直方图下标。
@@ -457,176 +551,141 @@ fn read_font(path: &Path) -> Option<Vec<u8>> {
     std::fs::read(path).ok()
 }
 
-fn render_ink(face: swash::FontRef<'_>, text: &str) -> Option<Ink> {
-    let canvas = rasterize(face, text);
-    // 必须和截图侧走**同一条**二值化规则（Otsu + 边框极性判断）。
-    // 早先这里写死 `> 127`、截图侧用 Otsu，同一个字体自己比自己只有 0.981，
-    // 那 2% 的差全部来自抗锯齿边缘的阈值不一致。
-    let mask = binarize(&canvas, CANVAS_W, CANVAS_H)?;
-    normalize(&mask, CANVAS_W, CANVAS_H)
+fn render_ink(
+    face: swash::FontRef<'_>,
+    text: &str,
+    tracking: f32,
+    instance: Option<usize>,
+) -> Option<GrayImage> {
+    shape::tight(&rasterize(face, text, tracking, instance)?)
 }
 
-/// 把文本画进画布，返回灰度图（0 = 无墨，255 = 满墨）
-fn rasterize(face: swash::FontRef<'_>, text: &str) -> Vec<u8> {
-    let mut coverage = vec![0f32; CANVAS_W * CANVAS_H];
+fn rasterize(
+    face: swash::FontRef<'_>,
+    text: &str,
+    tracking: f32,
+    instance: Option<usize>,
+) -> Option<GrayImage> {
+    use swash::shape::{Direction, ShapeContext};
+    use swash::text::{BidiClass, Codepoint, Script};
 
+    let coords: Vec<_> = instance
+        .and_then(|i| face.instances().nth(i))
+        .map(|value| value.normalized_coords().collect())
+        .unwrap_or_default();
+    let script = text
+        .chars()
+        .map(|c| c.script())
+        .find(|s| !matches!(s, Script::Common | Script::Inherited | Script::Unknown))
+        .unwrap_or(Script::Latin);
+    let direction = text
+        .chars()
+        .find_map(|c| match c.bidi_class() {
+            BidiClass::R | BidiClass::AL => Some(Direction::RightToLeft),
+            BidiClass::L => Some(Direction::LeftToRight),
+            _ => None,
+        })
+        .unwrap_or(Direction::LeftToRight);
+
+    let mut shape = ShapeContext::new();
+    let mut builder = shape
+        .builder(face)
+        .script(script)
+        .direction(direction)
+        .size(RENDER_PX)
+        .normalized_coords(coords.iter().copied());
+    if tracking != 0.0 {
+        builder = builder.features([("liga", 0), ("clig", 0)]);
+    }
+    let mut shaper = builder.build();
+    shaper.add_str(text);
     let mut context = swash::scale::ScaleContext::new();
-    let mut scaler = context.builder(face).size(RENDER_PX).build();
+    let mut scaler = context
+        .builder(face)
+        .size(RENDER_PX)
+        .normalized_coords(coords.iter().copied())
+        .build();
     let render = swash::scale::Render::new(&[swash::scale::Source::Outline]);
 
-    // advance_width 返回的是**字体单位**（如 1200），必须按 upem 换成像素，
-    // 否则第一个字之后全被推出画布
-    let units_per_em = face.metrics(&[]).units_per_em as f32;
-    let to_px = if units_per_em > 0.0 {
-        RENDER_PX / units_per_em
-    } else {
-        1.0
-    };
-
-    let mut pen_x = 0f32;
-    for ch in text.chars() {
-        let glyph = face.charmap().map(ch);
-        if glyph == 0 {
-            continue;
+    let mut pen = 0.0f32;
+    let mut pieces = Vec::new();
+    let mut invalid = false;
+    shaper.shape_with(|cluster| {
+        if invalid {
+            return;
         }
-        let advance = face.glyph_metrics(&[]).advance_width(glyph) * to_px;
-
-        if let Some(image) = render.render(&mut scaler, glyph) {
-            let placement = image.placement;
-            let origin_x = pen_x.round() as i32 + placement.left;
-            // swash 的 top 是"基线到图像顶边"的距离，向上为正；画布 y 轴向下
-            let origin_y = BASELINE as i32 - placement.top;
-
-            if image.content == swash::scale::image::Content::Mask {
-                for row in 0..placement.height as usize {
-                    for col in 0..placement.width as usize {
-                        let value =
-                            image.data[row * placement.width as usize + col] as f32 / 255.0;
-                        let x = origin_x + col as i32;
-                        let y = origin_y + row as i32;
-                        if x < 0 || y < 0 || x as usize >= CANVAS_W || y as usize >= CANVAS_H {
-                            continue;
-                        }
-                        let index = y as usize * CANVAS_W + x as usize;
-                        if value > coverage[index] {
-                            coverage[index] = value;
-                        }
-                    }
+        let first_piece = pieces.len();
+        for glyph in cluster.glyphs {
+            if glyph.id == 0 {
+                invalid = true;
+                return;
+            }
+            if let Some(bitmap) = render.render(&mut scaler, glyph.id) {
+                if bitmap.content != swash::scale::image::Content::Mask {
+                    invalid = true;
+                    return;
+                }
+                let position = bitmap.placement;
+                if position.width > 8192 || position.height > 512 {
+                    invalid = true;
+                    return;
+                }
+                let x = (pen + glyph.x).round() as i32 + position.left;
+                let y = (-glyph.y).round() as i32 - position.top;
+                if position.width > 0 && position.height > 0 {
+                    pieces.push((x, y, bitmap));
                 }
             }
+            pen += glyph.advance;
         }
-
-        pen_x += advance;
-    }
-
-    coverage
-        .into_iter()
-        .map(|value| (value.clamp(0.0, 1.0) * 255.0) as u8)
-        .collect()
-}
-
-/* ───────────── 归一化与比对 ───────────── */
-
-/// 裁到墨迹包围盒，再按块平均缩放成 NORM × NORM。
-///
-/// 两边（截图 / 渲染）走**完全相同**的这条归一化，才谈得上可比。
-fn normalize(mask: &[u8], width: usize, height: usize) -> Option<Ink> {
-    let (mut min_x, mut min_y) = (usize::MAX, usize::MAX);
-    let (mut max_x, mut max_y) = (0usize, 0usize);
-    let mut any = false;
-
-    for y in 0..height {
-        for x in 0..width {
-            if mask[y * width + x] != 0 {
-                any = true;
-                min_x = min_x.min(x);
-                min_y = min_y.min(y);
-                max_x = max_x.max(x);
-                max_y = max_y.max(y);
-            }
+        if pieces.len() == first_piece
+            && text
+                .get(cluster.source.to_range())
+                .is_some_and(|source| source.chars().any(|c| !c.is_whitespace()))
+        {
+            invalid = true;
         }
-    }
-    if !any {
+        if !cluster.is_empty() {
+            pen += tracking;
+        }
+    });
+    if invalid || pieces.is_empty() {
         return None;
     }
-
-    let box_w = max_x - min_x + 1;
-    let box_h = max_y - min_y + 1;
-
-    let mut out = vec![0u8; NORM * NORM];
-    for ty in 0..NORM {
-        // 相对偏移先算清楚，再加 min_y。
-        // 曾经写成 `.max(sy0 + 1)` —— sy0 已经是绝对坐标，与相对偏移相加
-        // 等于把包围盒起点算了两遍；起点越大，格子被撑得越离谱。
-        let top = ty * box_h / NORM;
-        let bottom = ((ty + 1) * box_h / NORM).max(top + 1);
-        let sy0 = min_y + top;
-        let sy1 = (min_y + bottom).min(height);
-
-        for tx in 0..NORM {
-            let left = tx * box_w / NORM;
-            let right = ((tx + 1) * box_w / NORM).max(left + 1);
-            let sx0 = min_x + left;
-            let sx1 = (min_x + right).min(width);
-
-            let mut ink = 0u32;
-            let mut total = 0u32;
-            for sy in sy0..sy1.min(height) {
-                for sx in sx0..sx1.min(width) {
-                    total += 1;
-                    if mask[sy * width + sx] != 0 {
-                        ink += 1;
-                    }
-                }
-            }
-            // 覆盖率达到 1/4 即认为该格有墨。
-            //
-            // 曾经用"过半"（ink*2 >= total），那在**宽高比很大**的文本上是灾难：
-            // 隶书「永和九年」的墨迹框是 284×47，缩到 48×48 后每个格子只覆盖
-            // 约 5.9×1 个像素，2px 宽的竖笔画占比 1/3 永远过不了半 —— 整张图被
-            // 压成空白（实测 0/2304 格），于是与所有候选的 IoU 都是 0。
-            if total > 0 && ink * 4 >= total {
-                out[ty * NORM + tx] = 1;
-            }
-        }
-    }
-
-    // 源图有墨、但缩放后一格都不剩 —— 说明归一化把信息全丢了。
-    // 这时必须返回 None，而不是交出一张空掩膜：空掩膜会让 IoU 恒为 0，
-    // 表现为"所有候选都是 0 分"，看起来像识别算法不行，实际是预处理坏了。
-    if out.iter().all(|&cell| cell == 0) {
+    let left = pieces.iter().map(|p| p.0).min()?;
+    let top = pieces.iter().map(|p| p.1).min()?;
+    let right = pieces
+        .iter()
+        .map(|(x, _, b)| x + b.placement.width as i32)
+        .max()?;
+    let bottom = pieces
+        .iter()
+        .map(|(_, y, b)| y + b.placement.height as i32)
+        .max()?;
+    let (width, height) = (right - left, bottom - top);
+    if width > 8192 || height > 512 {
         return None;
     }
-
-    Some(Ink {
-        mask: out,
-        aspect: box_w as f32 / box_h as f32,
-    })
-}
-
-fn compare(a: &Ink, b: &Ink) -> (f32, f32) {
-    let mut intersection = 0u32;
-    let mut union = 0u32;
-
-    for index in 0..NORM * NORM {
-        let (left, right) = (a.mask[index], b.mask[index]);
-        if left == 1 && right == 1 {
-            intersection += 1;
-        }
-        if left == 1 || right == 1 {
-            union += 1;
+    let mut mask = GrayImage::new(width as u32, height as u32);
+    for (x, y, bitmap) in pieces {
+        let width = bitmap.placement.width as usize;
+        for (row, pixels) in bitmap.data.chunks_exact(width).enumerate() {
+            for (col, &value) in pixels.iter().enumerate() {
+                let pixel = mask.get_pixel_mut(
+                    (x - left) as u32 + col as u32,
+                    (y - top) as u32 + row as u32,
+                );
+                pixel[0] = pixel[0].max(value);
+            }
         }
     }
+    Some(mask)
+}
 
-    let iou = if union == 0 {
-        0.0
-    } else {
-        intersection as f32 / union as f32
-    };
-
-    let aspect_delta = (a.aspect / b.aspect).ln().abs();
-
-    (iou, aspect_delta)
+fn debug_hex(mask: &GrayImage) -> String {
+    let preview = shape::resize(mask, NORM as u32, NORM as u32);
+    let bits: Vec<_> = preview.pixels().map(|p| (p[0] >= 64) as u8).collect();
+    mask_hex(&bits)
 }
 
 #[cfg(test)]
@@ -661,91 +720,69 @@ mod tests {
     }
 
     #[test]
-    fn identical_ink_scores_one() {
-        let ink = Ink {
-            mask: vec![0; NORM * NORM],
-            aspect: 1.0,
-        };
-        let (iou, delta) = compare(&ink, &ink);
-        assert_eq!(iou, 0.0); // 全空时并集为 0，约定返回 0 而不是 1
-        assert_eq!(delta, 0.0);
-    }
-
-    /// 自证式测试：用自己的字体渲染，应该比用别的字体渲染更像自己。
-    #[test]
     fn font_matches_itself_best() {
         let Some((first, second)) = any_two_fonts() else {
-            return; // 环境里没有可用字体，跳过
+            return;
         };
-
         let text = "Rag 8g";
-        let a = std::fs::read(&first).unwrap();
-        let b = std::fs::read(&second).unwrap();
-
-        let (Some(face_a), Some(face_b)) = (
-            swash::FontRef::from_index(&a, 0),
-            swash::FontRef::from_index(&b, 0),
-        ) else {
+        let a = std::fs::read(first).unwrap();
+        let b = std::fs::read(second).unwrap();
+        let Some(ink_a) =
+            swash::FontRef::from_index(&a, 0).and_then(|face| render_ink(face, text, 0.0, None))
+        else {
             return;
         };
-
-        let Some(ink_a) = render_ink(face_a, text) else {
+        let Some(ink_b) =
+            swash::FontRef::from_index(&b, 0).and_then(|face| render_ink(face, text, 0.0, None))
+        else {
             return;
         };
-        let Some(ink_b) = render_ink(face_b, text) else {
-            return;
-        };
-
-        let (self_iou, _) = compare(&ink_a, &ink_a);
-        let (cross_iou, _) = compare(&ink_a, &ink_b);
-
-        assert_eq!(self_iou, 1.0, "同一字体自比必须完全重合");
-        assert!(
-            self_iou > cross_iou,
-            "自比 {self_iou} 应高于跨字体 {cross_iou}"
-        );
+        let reference = shape::Reference::new(ink_a.clone());
+        let own = reference.refine(&ink_a, text);
+        let other = reference.refine(&ink_b, text);
+        assert_eq!(own.overlap, 1.0);
+        assert!(own.score > other.score);
     }
 
-    /// 宽高比很大的文本不能被归一化压成空白。
-    ///
-    /// 真实案例：隶书「永和九年」的墨迹框是 284×47（宽高比 6.04），
-    /// 缩到 48×48 后每格只覆盖约 5.9×1 个像素，细竖笔画占比不到一半，
-    /// 旧的"过半"规则把整张图抹成 0/2304 格 —— 于是所有候选都是 0 分。
     #[test]
-    fn wide_ink_survives_normalization() {
-        let (width, height) = (300usize, 50usize);
-        let mut mask = vec![0u8; width * height];
-        for x in [10usize, 80, 150, 220] {
-            for y in 10..40 {
-                mask[y * width + x] = 1;
-                mask[y * width + x + 1] = 1;
+    fn transparent_light_letters_and_bounds() {
+        let mut rgba = image::RgbaImage::new(30, 18);
+        for y in 5..15 {
+            for x in 7..12 {
+                rgba.put_pixel(x, y, image::Rgba([255, 255, 255, 255]));
             }
         }
-
-        let ink = normalize(&mask, width, height).expect("宽文本不该被归一化丢光");
-        let cells = ink.mask.iter().filter(|&&value| value == 1).count();
-        assert!(cells > 0, "归一化后仍有墨迹，实际 {cells} 格");
-        assert!(ink.aspect > 5.0, "宽高比应保留，实际 {}", ink.aspect);
+        let ink = load_image_ink_rgba(30, 18, rgba.as_raw()).unwrap();
+        assert_eq!(ink.dimensions(), (5, 10));
+        assert!(load_image_ink_rgba(10001, 2, &[]).is_err());
+        assert!(validate_text("a\nb").is_err());
     }
 
-    /// 缩放后一格不剩时必须返回 None —— 交出空掩膜会让 IoU 恒为 0，
-    /// 表现为"所有候选都 0 分"，但真凶是预处理。
     #[test]
-    fn wiped_mask_is_reported_not_returned() {
-        let (width, height) = (2000usize, 2usize);
-        let mut mask = vec![0u8; width * height];
-        // 极稀疏：只有孤立的单个像素
-        for x in (0..width).step_by(97) {
-            mask[x] = 1;
+    fn bounded_refinement_penalizes_extreme_width() {
+        let mut mask = GrayImage::new(80, 40);
+        for y in 0..40 {
+            for x in 0..80 {
+                if x < 10 || x >= 70 || (15..24).contains(&y) {
+                    mask.get_pixel_mut(x, y)[0] = 255;
+                }
+            }
         }
-        assert!(normalize(&mask, width, height).is_none());
+        let narrow = shape::resize(&mask, 20, 40);
+        let reference = shape::Reference::new(mask.clone());
+        assert!(reference.coarse_cost(&mask) < reference.coarse_cost(&narrow));
+        assert!(reference.refine(&mask, "H").score > reference.refine(&narrow, "H").score + 0.2);
     }
 
     #[test]
-    fn otsu_splits_two_clusters() {        let mut pixels = vec![20u8; 100];
+    fn otsu_splits_two_clusters() {
+        let mut pixels = vec![20u8; 100];
         pixels.extend(vec![230u8; 100]);
         let threshold = otsu(&pixels);
-        assert!(threshold > 20 && threshold < 230, "阈值 {threshold} 应落在两峰之间");
+        assert!(
+            threshold > 20 && threshold < 230,
+            "阈值 {threshold} 应落在两峰之间"
+        );
     }
 
     /// 剪贴板给的是裸 RGBA，这里验证「编码成预览 PNG」这一段没有断。
@@ -774,6 +811,11 @@ mod tests {
             score,
             iou: score,
             aspect_delta: 0.0,
+            contour: 0.0,
+            structure: 0.0,
+            projection: 0.0,
+            tracking: 0.0,
+            instance_index: None,
         }
     }
 
@@ -783,7 +825,7 @@ mod tests {
 
     /// 生产用的去重签名带调试掩膜；测试只关心候选本身，包一层。
     fn dedup(candidates: Vec<MatchCandidate>, map: &HashMap<&str, &str>) -> Vec<MatchCandidate> {
-        let mut scored: Vec<(MatchCandidate, Option<Ink>)> =
+        let mut scored: Vec<(MatchCandidate, Option<String>)> =
             candidates.into_iter().map(|item| (item, None)).collect();
         dedup_scored_by_family(&mut scored, map);
         scored.into_iter().map(|(item, _)| item).collect()

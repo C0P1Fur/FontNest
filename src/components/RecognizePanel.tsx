@@ -8,9 +8,7 @@ import { useApp } from '../state/store'
 /**
  * 把 48×48 的 hex 掩膜画到 canvas 上。
  *
- * 用 canvas 而不是后端出 PNG：省一次图片编码、省 base64 体积，而且能保证
- * 「看到的像素」与「参与比对的像素」是同一份数据 —— 调试视图最怕看到的是
- * 另一条路径产出的近似图。
+ * 后端把精排画布缩小为 48×48，便于并排检查对齐。
  */
 function InkCanvas({ hex, label }: { hex: string; label: string }) {
   const ref = useRef<HTMLCanvasElement>(null)
@@ -141,8 +139,7 @@ export function RecognizePanel() {
   }
 
   async function run() {
-    const trimmed = text.trim()
-    if (!trimmed || !hasSource || busy) return
+    if (!text.trim() || !hasSource || busy) return
 
     setBusy(true)
     setError(null)
@@ -151,8 +148,8 @@ export function RecognizePanel() {
       // 有剪贴板截图就优先用它：那是用户刚刚按热键抓的那一张，
       // 而 image 里可能还留着上一轮选的文件。
       const result = capture
-        ? await api.recognizeFontsFromClipboard(trimmed, 8, debug)
-        : await api.recognizeFonts(image, trimmed, 8, debug)
+        ? await api.recognizeFontsFromClipboard(text, 8, debug)
+        : await api.recognizeFonts(image, text, 8, debug)
       setReport(result)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
@@ -275,8 +272,7 @@ export function RecognizePanel() {
         </form>
 
         {/*
-          调试模式：把「用户图处理后」和「候选渲染处理后」的掩膜都画出来。
-          分数就是两张掩膜的重叠比例 —— 看得到图，才能判断分数为什么高/低。
+          调试缩略图使用精排画布，保留查询与候选之间的相对位置。
         */}
         <label className="ink-debug-toggle">
           <input
@@ -284,14 +280,14 @@ export function RecognizePanel() {
             checked={debug}
             onChange={(event) => setDebug(event.target.checked)}
           />
-          <span>调试：显示处理后的墨迹图</span>
+          <span>调试：显示对齐后的墨迹图</span>
         </label>
 
         {report?.debug ? (
           <div className="ink-debug">
             <figure className="ink-debug-query">
               <InkCanvas hex={report.debug.query} label="用户图处理后的墨迹" />
-              <figcaption>你的图 · 处理后</figcaption>
+              <figcaption>查询图 · 精排参考</figcaption>
             </figure>
 
             <div className="ink-debug-list">
@@ -330,14 +326,14 @@ export function RecognizePanel() {
         {report ? (
           <>
             <p className="match-hint">
-              比对了 {report.considered} 个字体（跳过 {report.skipped} 个不含所需字形），
+              扫描 {report.considered} 个字体面，{report.eligible} 个可比对，精排 {report.refined} 个，
               耗时 {report.elapsedMs}ms
             </p>
 
             {report.candidates.length === 0 ? (
               <p className="dir-empty">没有找到候选，换个更大的截图或核对文字试试。</p>
             ) : (
-              <ol className="match-list">
+              <ol className="match-list" aria-label="相对字形相似度排序">
                 {report.candidates.map((candidate, index) => {
                   const font = fonts.find((item) => item.id === candidate.fontId)
                   const percent = Math.round(candidate.score * 100)
@@ -351,7 +347,7 @@ export function RecognizePanel() {
                       >
                         {font?.family ?? candidate.fontId}
                       </span>
-                      <span className="match-score">
+                      <span className="match-score" title={`重叠 ${candidate.iou.toFixed(3)} · 轮廓 ${candidate.contour.toFixed(3)} · 结构 ${candidate.structure.toFixed(3)} · 投影 ${candidate.projection.toFixed(3)}`}>
                         <span className="match-bar">
                           <i style={{ width: `${percent}%` }} />
                         </span>

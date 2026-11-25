@@ -63,6 +63,8 @@
 2. 输入截图中的文字，点击“开始识别”。
 3. 查看候选字体，并进入详情进一步确认。
 
+在本仓库运行 CLI 示例或了解两阶段匹配，参见 [FontFinderLocal 识别方案迁移与复现指南](FONT_MATCHING_REPRODUCTION.zh-CN.md)。
+
 <p align="center">
   <img src="assets/screenshots/fontnest-recognize.png" width="900" alt="FontNest 字体识别入口">
   <br>

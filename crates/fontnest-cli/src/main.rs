@@ -459,8 +459,10 @@ fn run_recognize(args: &[String]) -> ExitCode {
     };
 
     println!(
-        "比对 {} 个字体（无此字形 {}，读不懂 {}，失败 {}），耗时 {}ms\n",
+        "扫描 {} 面，可比对 {} 面，精排 {} 面（无此字形 {}，读不懂 {}，失败 {}），耗时 {}ms\n",
         report.considered,
+        report.eligible,
+        report.refined,
         report.skipped,
         report.unsupported,
         report.failed,
@@ -472,22 +474,25 @@ fn run_recognize(args: &[String]) -> ExitCode {
             .map(|font| font.family.clone())
             .unwrap_or_else(|| "?".to_string());
         println!(
-            "{:>2}. {:<30} 分数 {:.3}  重叠 {:.3}  宽高比差 {:.3}",
+            "{:>2}. {:<30} 分数 {:.3}  重叠 {:.3}  宽高比差 {:.3}  轮廓 {:.3}  结构 {:.3}  投影 {:.3}  字距 {:+.1}  实例 {}",
             rank + 1,
             family,
             candidate.score,
             candidate.iou,
-            candidate.aspect_delta
+            candidate.aspect_delta,
+            candidate.contour,
+            candidate.structure,
+            candidate.projection,
+            candidate.tracking,
+            candidate.instance_index.map_or_else(|| "默认".to_string(), |i| i.to_string()),
         );
     }
 
-    // 调试模式：把"处理后的用户图"和"处理后的候选渲染"都打出来。
-    // 两者走的是同一条 binarize + normalize 管线，并排看就能回答
-    // 「这个分数是怎么来的、差在哪几格」。App 里给的是同一份掩膜，只是用 canvas 画。
+    // CLI 和桌面显示同一组精排画布缩略图。
     if let Some(debug) = report.debug.as_ref() {
         println!("\n[调试图] 查询掩膜 hex（576 字符 = 48×48 位）：\n{}", debug.query);
 
-        println!("\n[调试图] 用户图归一化后的 48×48 掩膜（# 是有墨）：\n");
+        println!("\n[调试图] 精排参考的 48×48 缩略图（# 是有墨）：\n");
         print_mask(&debug.query);
 
         for (index, rendering) in debug.renderings.iter().take(2).enumerate() {
@@ -497,7 +502,7 @@ fn run_recognize(args: &[String]) -> ExitCode {
                 .and_then(|candidate| library.font(&candidate.font_id))
                 .map(|font| font.family.clone())
                 .unwrap_or_else(|| "?".to_string());
-            println!("\n[调试图] 候选 #{} · {family} 的渲染掩膜：\n", index + 1);
+            println!("\n[调试图] 候选 #{} · {family} 的对齐缩略图：\n", index + 1);
             print_mask(rendering);
         }
     }
