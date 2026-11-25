@@ -463,11 +463,18 @@ fn decode_image(path: &Path) -> Result<image::DynamicImage, CoreError> {
 }
 
 /// Prepare the local OCR worker's input without changing the image used for font matching.
-pub fn ocr_image_png(path: &Path) -> Result<Vec<u8>, CoreError> {
+///
+/// `region` 是用户框选的那一块（原图像素坐标）。**必须先裁再缩** ——
+/// 这里会把图缩到最长边 2048，先缩再裁的话框选坐标就和缩后的像素网格对不上了。
+pub fn ocr_image_png(path: &Path, region: Option<ImageRegion>) -> Result<Vec<u8>, CoreError> {
     use image::Pixel;
 
     const OCR_SIDE: u32 = 2048;
     let image = decode_image(path)?;
+    let image = match region {
+        Some(region) => region.crop(image)?,
+        None => image,
+    };
     let image = if image.width().max(image.height()) > OCR_SIDE {
         image.thumbnail(OCR_SIDE, OCR_SIDE)
     } else {
@@ -883,7 +890,7 @@ mod tests {
         let mut image = image::RgbaImage::new(20, 10);
         image.put_pixel(4, 3, image::Rgba([255, 255, 255, 255]));
         image.save(&path).unwrap();
-        let result = ocr_image_png(&path);
+        let result = ocr_image_png(&path, None);
         std::fs::remove_file(path).unwrap();
         let image = image::load_from_memory(&result.unwrap())
             .unwrap()
@@ -891,6 +898,52 @@ mod tests {
         assert_eq!(image.dimensions(), (20, 10));
         assert_eq!(image[(4, 3)][0], 255);
         assert_eq!(image[(0, 0)][0], 0);
+    }
+
+    /// 框选区域要先裁再缩：缩放到 2048 只对裁剪后的那一块生效，
+    /// 否则框选坐标与缩后的像素网格对不上，OCR 会读到旁边的内容。
+    #[test]
+    fn ocr_input_crops_to_region_before_downscaling() {
+        let path =
+            std::env::temp_dir().join(format!("fontnest-ocr-region-{}.png", std::process::id()));
+        let mut image = image::RgbaImage::from_pixel(3000, 1200, image::Rgba([0, 0, 0, 255]));
+        for x in 1500..1560 {
+            for y in 500..560 {
+                image.put_pixel(x, y, image::Rgba([255, 255, 255, 255]));
+            }
+        }
+        image.save(&path).unwrap();
+
+        // 只选字的右下角一小块：裁出来 60×60，远小于 2048，不该再被缩
+        let region = ImageRegion {
+            x: 1490,
+            y: 490,
+            width: 80,
+            height: 80,
+        };
+        let cropped = ocr_image_png(&path, Some(region));
+
+        // 超出图片范围的框必须报错，而不是读到相邻内容
+        let outside = ocr_image_png(
+            &path,
+            Some(ImageRegion {
+                x: 2970,
+                y: 0,
+                width: 100,
+                height: 100,
+            }),
+        );
+
+        std::fs::remove_file(path).unwrap();
+
+        let cropped = image::load_from_memory(&cropped.unwrap()).unwrap();
+        assert_eq!((cropped.width(), cropped.height()), (80, 80), "应当只保留框内区域");
+        // 白块在框内的 (10..70, 10..70)
+        let luma = cropped.to_luma8();
+        assert_eq!(luma[(40, 40)][0], 255, "框内的字必须保留");
+        assert_eq!(luma[(2, 2)][0], 0, "框外的内容不该出现");
+
+        assert!(outside.is_err(), "越界的框选必须报错");
     }
 
     #[test]

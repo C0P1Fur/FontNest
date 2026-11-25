@@ -294,9 +294,13 @@ fn short_name(path: &str) -> String {
 /* ───────────── 字体识别 ───────────── */
 
 #[tauri::command]
-pub async fn read_ocr_image(image: String) -> Result<tauri::ipc::Response, String> {
+pub async fn read_ocr_image(
+    image: String,
+    // 用户框选的那一块（原图像素坐标）。给了就只对这块做 OCR。
+    region: Option<ImageRegion>,
+) -> Result<tauri::ipc::Response, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        fontnest_core::recognize::ocr_image_png(std::path::Path::new(&image))
+        fontnest_core::recognize::ocr_image_png(std::path::Path::new(&image), region)
             .map(tauri::ipc::Response::new)
             .map_err(|error| error.to_string())
     })

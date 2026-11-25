@@ -8,6 +8,12 @@ import type { ImageRegion } from '../lib/recognizeImage'
 import { useApp } from '../state/store'
 import { RecognizeRegion } from './RecognizeRegion'
 
+/**
+ * 框选拖动的每一帧都会触发 onChange。等手停下来再跑 OCR，
+ * 否则一次拖动会排出十几条请求，而每条都要跑一遍模型。
+ */
+const REGION_OCR_DELAY = 320
+
 /** 以原生像素显示精排画布的二值墨迹。 */
 function InkCanvas({ hex, width, height, label }: { hex: string; width: number; height: number; label: string }) {
   const ref = useRef<HTMLCanvasElement>(null)
@@ -84,7 +90,11 @@ export function RecognizePanel() {
   /** 调试模式：带回原生精排画布。 */
   const [debug, setDebug] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
-  const editedImage = useRef<typeof image>(null)
+  /** 最近一次 OCR 填进去的文字，记着它属于哪张图。用来区分"OCR 结果"和"用户自己改的"。 */
+  const ocrSuggestion = useRef<{ image: string; text: string } | null>(null)
+  /** 异步回调里要读到最新的输入内容，不能用闭包里那份快照。 */
+  const textRef = useRef(text)
+  textRef.current = text
 
   // 结果里每个字体都要有可用的 @font-face，才能用它自己的字形展示名字
   useEffect(() => {
@@ -110,29 +120,48 @@ export function RecognizePanel() {
     const controller = new AbortController()
     const { signal } = controller
     const canFill = () => !signal.aborted && useApp.getState().recognizeImage === image
-    setOcrStatus('loading')
-    void (async () => {
-      try {
-        const { readScreenshotText } = await import('../lib/ocr')
-        if (!canFill()) return
-        const bytes = await api.readOcrImage(image.path)
-        if (!canFill()) return
-        const suggestion = await readScreenshotText(bytes, signal)
-        if (!canFill()) return
-        if (editedImage.current === image) {
-          setOcrStatus(null)
-        } else if (suggestion) {
-          setText(suggestion)
-          setOcrStatus('filled')
-        } else {
-          setOcrStatus('empty')
+
+    // 只对框选区域做 OCR（没有框选时就是整张图）。
+    // 拖动框选时 region 每帧都在变，等手停下来再跑 —— 否则一次拖动会排十几条 OCR。
+    const start = () => {
+      setOcrStatus('loading')
+      void (async () => {
+        try {
+          const { readScreenshotText } = await import('../lib/ocr')
+          if (!canFill()) return
+          const bytes = await api.readOcrImage(image.path, region)
+          if (!canFill()) return
+          const suggestion = await readScreenshotText(bytes, signal)
+          if (!canFill()) return
+
+          // 用户针对这张图改过的文字不能被覆盖；框选变化重新读出来的结果可以填回去。
+          // 换图时旧文本不算"用户针对新图写的"，照常填入。
+          const previous = ocrSuggestion.current
+          const current = textRef.current
+          const editedHere = previous?.image === image.path
+          if (editedHere && current.trim() !== '' && current !== previous.text) {
+            setOcrStatus(null)
+            return
+          }
+          if (suggestion) {
+            ocrSuggestion.current = { image: image.path, text: suggestion }
+            setText(suggestion)
+            setOcrStatus('filled')
+          } else {
+            setOcrStatus('empty')
+          }
+        } catch {
+          if (canFill()) setOcrStatus('failed')
         }
-      } catch {
-        if (canFill()) setOcrStatus('failed')
-      }
-    })()
-    return () => controller.abort()
-  }, [open, image])
+      })()
+    }
+
+    const timer = setTimeout(start, region ? REGION_OCR_DELAY : 0)
+    return () => {
+      clearTimeout(timer)
+      controller.abort()
+    }
+  }, [open, image, region])
 
   // 焦点直接进输入框。热键流程下用户的手还在键盘上，
   // 任何一次"再点一下"都会把 200ms 的捷径变成 2 秒的往返。
@@ -169,7 +198,6 @@ export function RecognizePanel() {
 
   async function run() {
     if (!text.trim() || (!capture && !image) || busy) return
-    editedImage.current = image
 
     const isCurrentSource = () => {
       const state = useApp.getState()
@@ -271,11 +299,8 @@ export function RecognizePanel() {
             region={region}
             disabled={busy}
             onChange={(next) => {
-              if (next && !region) {
-                if (ocrStatus === 'filled' && editedImage.current !== image) setText('')
-                editedImage.current = image
-                setOcrStatus(null)
-              }
+              // 框选变了就重跑 OCR（只看这块区域），结果由上面的 effect 填回输入框。
+              // 这里不动文字：OCR 失败时用户原来的文本还在，不会白丢。
               setRegion(next)
               setReport(null)
               setError(null)
@@ -321,17 +346,15 @@ export function RecognizePanel() {
             aria-label={region ? '框选区域内的文字' : '截图中的文字'}
             autoComplete="off"
             spellCheck={false}
-            onChange={(event) => {
-              editedImage.current = useApp.getState().recognizeImage
-              setText(event.target.value)
-            }}
+            onChange={(event) => setText(event.target.value)}
           />
           <button type="submit" disabled={busy || !hasSource || !text.trim()}>
             {busy ? '识别中…' : '开始识别'}
           </button>
         </form>
 
-        {image && !region && ocrStatus ? (
+        {/* 有框选时也会重跑 OCR，所以提示不能只在没框选时显示 */}
+        {image && ocrStatus ? (
           <p className="match-hint" role="status">
             {{
               loading: '正在读取截图文字…也可以直接输入。',

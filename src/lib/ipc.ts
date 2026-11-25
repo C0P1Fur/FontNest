@@ -336,8 +336,8 @@ async function importFontFiles(paths: string[]): Promise<ImportSummary> {
 
 /* ───────────── 字体识别 ───────────── */
 
-function readOcrImage(image: string): Promise<ArrayBuffer> {
-  return invokeTauri<ArrayBuffer>('read_ocr_image', { image })
+function readOcrImage(image: string, region?: ImageRegion | null): Promise<ArrayBuffer> {
+  return invokeTauri<ArrayBuffer>('read_ocr_image', { image, region: region ?? null })
 }
 
 function recognizeImagePreview(image: string): Promise<ArrayBuffer> {
