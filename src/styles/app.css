@@ -582,6 +582,12 @@ kbd {
   white-space: nowrap;
 }
 
+.image-drop-hint {
+  margin: 0 0 4px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
 .match-hint {
   font-size: 11px;
   color: var(--faint);

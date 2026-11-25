@@ -18,6 +18,7 @@ import { applyQuery } from './lib/filter'
 import { flattenGroups, groupFonts, pickPrimary } from './lib/group'
 import { api, isTauriRuntime } from './lib/ipc'
 import { isMacOS } from './lib/platform'
+import { isRecognizeImageDrop, recognizeImageFormats } from './lib/recognizeImage'
 import { RIPPLE_SELECTOR, rippleFrom, tactile } from './lib/motion'
 import { SAMPLES, SIZES } from './lib/samples'
 import { useApp } from './state/store'
@@ -100,6 +101,12 @@ const handleToggleFamily = (key: string) => {
 
 /** 拖放时能接受的文件类型。和 Rust 侧的 ALLOWED_EXTENSIONS 保持一致 */
 const FONT_FILE = /\.(ttf|otf|ttc)$/i
+const DROP_HINTS = {
+  fonts: { allowed: true, title: '松开即可导入字体', detail: '.ttf / .otf / .ttc · 导入后会出现在字体列表里，不影响其他软件' },
+  invalid: { allowed: false, title: '只能导入字体文件', detail: '拖入 .ttf / .otf / .ttc，其他格式会被拒绝' },
+  image: { allowed: true, title: '松开即可载入截图', detail: recognizeImageFormats },
+  'invalid-image': { allowed: false, title: '请拖入一张图片', detail: recognizeImageFormats },
+}
 
 export default function App() {
   const fonts = useApp((state) => state.fonts)
@@ -115,8 +122,8 @@ export default function App() {
   const collections = useApp((state) => state.collections)
   const container = useApp((state) => state.container)
 
-  /** 拖放提示：null 表示没在拖，`fonts` 可以导入，`invalid` 拖了非字体 */
-  const [dropHint, setDropHint] = useState<'fonts' | 'invalid' | null>(null)
+  const [dropKind, setDropHint] = useState<keyof typeof DROP_HINTS | null>(null)
+  const dropHint = dropKind ? DROP_HINTS[dropKind] : null
 
   const expandedFamilies = useApp((state) => state.expandedFamilies)
   const selectionMode = useApp((state) => state.selectionMode)
@@ -244,7 +251,7 @@ export default function App() {
   }, [])
 
   /**
-   * 拖入字体文件直接导入。
+   * 识别面板打开时，窗口拖放交给识别流程。其余情况下沿用字体导入。
    *
    * 这是 B 类字体唯一的入口场景：许可禁止我们分发文件，用户只能自己
    * 去官网下载，然后拖进来。没有这条路径，"去官网下载"就是死胡同。
@@ -266,10 +273,13 @@ export default function App() {
         const stop = await getCurrentWebview().onDragDropEvent((event) => {
           const payload = event.payload
 
-          // 进入窗口：先判断拖进来的是不是字体，决定提示的语气
           if (payload.type === 'enter') {
             if (payload.paths.length === 0) {
               setDropHint(null)
+              return
+            }
+            if (useApp.getState().recognizeOpen) {
+              setDropHint(isRecognizeImageDrop(payload.paths) ? 'image' : 'invalid-image')
               return
             }
             const hasFont = payload.paths.some((path) => FONT_FILE.test(path))
@@ -284,8 +294,12 @@ export default function App() {
 
           if (payload.type === 'drop') {
             setDropHint(null)
-            const fonts = payload.paths.filter((path) => FONT_FILE.test(path))
             const state = useApp.getState()
+            if (state.recognizeOpen) {
+              state.dropRecognizeImage(payload.paths)
+              return
+            }
+            const fonts = payload.paths.filter((path) => FONT_FILE.test(path))
 
             if (fonts.length === 0) {
               if (payload.paths.length > 0) {
@@ -478,18 +492,12 @@ export default function App() {
 
       {dropHint ? (
         <div
-          className={dropHint === 'fonts' ? 'drop-overlay' : 'drop-overlay is-invalid'}
+          className={dropHint.allowed ? 'drop-overlay' : 'drop-overlay is-invalid'}
           aria-hidden="true"
         >
           <div className="drop-frame">
-            <span className="drop-title">
-              {dropHint === 'fonts' ? '松开即可导入字体' : '只能导入字体文件'}
-            </span>
-            <span className="drop-sub">
-              {dropHint === 'fonts'
-                ? '.ttf / .otf / .ttc · 导入后会出现在字体列表里，不影响其他软件'
-                : '拖入 .ttf / .otf / .ttc，其他格式会被拒绝'}
-            </span>
+            <span className="drop-title">{dropHint.title}</span>
+            <span className="drop-sub">{dropHint.detail}</span>
           </div>
         </div>
       ) : null}

@@ -19,6 +19,53 @@ afterAll(() => {
   vi.unstubAllGlobals()
 })
 
+describe('recognition image drop', () => {
+  beforeEach(() => useApp.getState().closeRecognize())
+
+  it('ignores image drops while the recognition panel is closed', () => {
+    useApp.getState().dropRecognizeImage(['C:/screenshots/query.png'])
+    expect(useApp.getState().recognizeImage).toBeNull()
+  })
+
+  it('loads a dropped file and replaces the clipboard source', () => {
+    useApp.getState().showCapture({ hasImage: true, width: 40, height: 20, preview: '' })
+    useApp.getState().dropRecognizeImage(['C:/screenshots/query.JPG'])
+    expect(useApp.getState().recognizeImage?.path).toBe('C:/screenshots/query.JPG')
+    expect(useApp.getState().capture).toBeNull()
+    expect(useApp.getState().recognizeDropError).toBeNull()
+  })
+
+  it('keeps the current source for unsupported and multiple-file drops', () => {
+    const actions = useApp.getState()
+    actions.openRecognize()
+    actions.selectRecognizeImage('/tmp/current.png')
+    const current = useApp.getState().recognizeImage
+    actions.dropRecognizeImage(['/tmp/font.ttf'])
+    expect(useApp.getState().recognizeDropError).toContain('图片文件')
+    actions.dropRecognizeImage(['/tmp/a.png', '/tmp/b.png'])
+    expect(useApp.getState().recognizeDropError).toContain('一张')
+    expect(useApp.getState().recognizeImage).toBe(current)
+    actions.dropRecognizeImage(['/tmp/current.png'])
+    expect(useApp.getState().recognizeImage).not.toBe(current)
+    expect(useApp.getState().recognizeDropError).toBeNull()
+  })
+
+  it('clears the old dropped source when reopening or taking a screenshot', () => {
+    const actions = useApp.getState()
+    actions.openRecognize()
+    actions.dropRecognizeImage(['/tmp/a.png'])
+    const capture = { hasImage: true, width: 40, height: 20, preview: '' }
+    actions.showCapture(capture)
+    expect(useApp.getState().recognizeImage).toBeNull()
+    expect(useApp.getState().capture).toBe(capture)
+    actions.dropRecognizeImage(['/tmp/b.png'])
+    actions.closeRecognize()
+    actions.openRecognize()
+    expect(useApp.getState().recognizeImage).toBeNull()
+    expect(useApp.getState().capture).toBeNull()
+  })
+})
+
 describe('setContainer', () => {
   beforeEach(() => {
     useApp.setState({

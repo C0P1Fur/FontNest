@@ -3,6 +3,7 @@ import type { RecognizeReport } from '../types/font'
 import { ensureFace, faceFamily } from '../lib/fontFaces'
 import { api, isTauriRuntime } from '../lib/ipc'
 import { isMacOS } from '../lib/platform'
+import { recognizeImageExtensions, recognizeImageFormats } from '../lib/recognizeImage'
 import { useApp } from '../state/store'
 
 /** 以原生像素显示精排画布的二值墨迹。 */
@@ -55,7 +56,7 @@ function nibble(hex: string, index: number): number {
 /**
  * 字体识别面板。
  *
- * 图片有两个来源：全局热键抓的剪贴板，或手动选一个文件。
+ * 图片可以来自剪贴板、文件选择器或窗口拖放。
  * 文字仍然必须由用户输入 —— 模板匹配的前提就是知道画的是什么字，
  * 少这一项整个算法都不成立。所以这条链路上真正的成本是"打几个字"，
  * 不是"点按钮"，焦点一进来就该落在输入框上。
@@ -66,10 +67,12 @@ export function RecognizePanel() {
   const focusFont = useApp((state) => state.focusFont)
   const fonts = useApp((state) => state.fonts)
   const capture = useApp((state) => state.capture)
-  const clearCapture = useApp((state) => state.clearCapture)
+  const image = useApp((state) => state.recognizeImage)
+  const dropError = useApp((state) => state.recognizeDropError)
+  const selectImage = useApp((state) => state.selectRecognizeImage)
+  const clearDropError = useApp((state) => state.clearRecognizeDropError)
   const appStatus = useApp((state) => state.appStatus)
 
-  const [image, setImage] = useState('')
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -87,24 +90,21 @@ export function RecognizePanel() {
     }
   }, [report, fonts])
 
-  // 关闭即清空：下次打开不该还挂着上一次的图和结果
   useEffect(() => {
-    if (open) return
-    setImage('')
-    setText('')
+    if (!open) setText('')
     setReport(null)
     setError(null)
-  }, [open])
+  }, [open, image, capture])
 
   // 焦点直接进输入框。热键流程下用户的手还在键盘上，
   // 任何一次"再点一下"都会把 200ms 的捷径变成 2 秒的往返。
   useEffect(() => {
     if (open) inputRef.current?.focus()
-  }, [open, capture])
+  }, [open, image, capture])
 
   const debugInk = report?.debug
   const hasSource = Boolean(capture) || Boolean(image)
-  const fileName = image.split(/[\\/]/).pop() ?? ''
+  const fileName = image?.path.split(/[\\/]/).pop() ?? ''
   const hotkeyReady = appStatus?.hotkeyReady ?? false
 
   if (!open) {
@@ -119,15 +119,10 @@ export function RecognizePanel() {
         multiple: false,
         directory: false,
         title: '选择包含文字的截图',
-        filters: [{ name: '图片', extensions: ['png', 'jpg', 'jpeg', 'webp', 'bmp'] }],
+        filters: [{ name: '图片', extensions: recognizeImageExtensions }],
       })
       if (typeof picked === 'string' && picked) {
-        // 选了文件就把剪贴板那张丢掉：否则 run() 仍然优先用 capture，
-        // 用户换了图却发现结果没变。
-        clearCapture()
-        setImage(picked)
-        setReport(null)
-        setError(null)
+        selectImage(picked)
       }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
@@ -135,22 +130,27 @@ export function RecognizePanel() {
   }
 
   async function run() {
-    if (!text.trim() || !hasSource || busy) return
+    if (!text.trim() || (!capture && !image) || busy) return
+
+    const isCurrentSource = () => {
+      const state = useApp.getState()
+      return state.recognizeOpen && state.recognizeImage === image && state.capture === capture
+    }
 
     setBusy(true)
+    clearDropError()
     setError(null)
     setReport(null)
     try {
-      // 有剪贴板截图就优先用它：那是用户刚刚按热键抓的那一张，
-      // 而 image 里可能还留着上一轮选的文件。
-      const result = capture
-        ? await api.recognizeFontsFromClipboard(text, 8, debug)
-        : await api.recognizeFonts(image, text, 8, debug)
-      setReport(result)
+      const result = image
+        ? await api.recognizeFonts(image.path, text, 8, debug)
+        : await api.recognizeFontsFromClipboard(text, 8, debug)
+      if (isCurrentSource()) setReport(result)
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause))
+      if (isCurrentSource()) setError(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      setBusy(false)
     }
-    setBusy(false)
   }
 
   return (
@@ -216,11 +216,15 @@ export function RecognizePanel() {
             >
               选择截图…
             </button>
-            <span className="pick-path" title={image}>
+            <span className="pick-path" title={image?.path} aria-live="polite">
               {fileName || '还没有选择图片'}
             </span>
           </div>
         )}
+
+        {isTauriRuntime ? (
+          <p className="image-drop-hint">可拖入一张 {recognizeImageFormats} 图片到窗口{hasSource ? '以替换当前截图' : ''}。</p>
+        ) : null}
 
         {/* 快捷键无效时必须说出来。静默失联会让用户以为功能坏了。 */}
         {hotkeyReady ? (
@@ -315,9 +319,9 @@ export function RecognizePanel() {
 
         {busy ? <p className="match-hint">正在比对本机全部字体…</p> : null}
 
-        {error ? (
+        {dropError || error ? (
           <p className="field-error" role="alert">
-            {error}
+            {dropError ?? error}
           </p>
         ) : null}
 

@@ -16,6 +16,7 @@ import { api } from '../lib/ipc'
 import type { CatalogItem } from '../lib/ipc'
 import { sameContainer } from '../lib/filter'
 import { MAX_COMPARE, MIN_COMPARE } from '../lib/selection'
+import { isRecognizeImageDrop, recognizeImageFormats } from '../lib/recognizeImage'
 
 /**
  * 多选态：单一入口。
@@ -77,6 +78,8 @@ export interface AppState {
   theme: Theme
   settingsOpen: boolean
   recognizeOpen: boolean
+  recognizeImage: { path: string } | null
+  recognizeDropError: string | null
   /** 可选字体库面板 */
   catalogOpen: boolean
   catalogItems: CatalogItem[]
@@ -178,8 +181,9 @@ export interface AppState {
   closeRecognize: () => void
   /** 热键抓到了图：直接带着它打开面板 */
   showCapture: (capture: ClipboardCapture) => void
-  /** 改用文件时要清掉它，否则两路输入会打架，识别的还是剪贴板那张 */
-  clearCapture: () => void
+  selectRecognizeImage: (path: string) => void
+  dropRecognizeImage: (paths: string[]) => void
+  clearRecognizeDropError: () => void
   /** 返回 null 表示成功，否则返回给用户看的错误文案 */
   addDir: (path: string) => Promise<string | null>
   removeDir: (path: string) => Promise<string | null>
@@ -235,6 +239,8 @@ export const useApp = create<AppState>()((set, get) => ({
   theme: readTheme(),
   settingsOpen: false,
   recognizeOpen: false,
+  recognizeImage: null,
+  recognizeDropError: null,
   expandedFamilies: [],
   selectionMode: null,
   selectedFamilies: [],
@@ -678,10 +684,21 @@ export const useApp = create<AppState>()((set, get) => ({
   },
   // 从顶栏进来是"重新开始"：上一次抓的图必须丢掉，
   // 否则用户会对着旧截图输新文字。
-  openRecognize: () => set({ recognizeOpen: true, capture: null }),
-  closeRecognize: () => set({ recognizeOpen: false, capture: null }),
-  showCapture: (capture) => set({ recognizeOpen: true, capture }),
-  clearCapture: () => set({ capture: null }),
+  openRecognize: () => set({ recognizeOpen: true, capture: null, recognizeImage: null, recognizeDropError: null }),
+  closeRecognize: () => set({ recognizeOpen: false, capture: null, recognizeImage: null, recognizeDropError: null }),
+  showCapture: (capture) => set({ recognizeOpen: true, capture, recognizeImage: null, recognizeDropError: null }),
+  selectRecognizeImage: (path) => {
+    if (get().recognizeOpen) set({ recognizeImage: { path }, capture: null, recognizeDropError: null })
+  },
+  dropRecognizeImage: (paths) => {
+    if (!get().recognizeOpen || paths.length === 0) return
+    if (isRecognizeImageDrop(paths)) {
+      get().selectRecognizeImage(paths[0])
+    } else {
+      set({ recognizeDropError: paths.length > 1 ? '一次只能拖入一张截图。' : `请拖入 ${recognizeImageFormats} 图片文件。` })
+    }
+  },
+  clearRecognizeDropError: () => set({ recognizeDropError: null }),
 
   focusFont: (id) =>
     set({ query: '', container: ALL_VIEW, categories: [], selectedId: id }),

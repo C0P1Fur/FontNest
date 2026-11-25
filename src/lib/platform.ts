@@ -18,6 +18,7 @@ function detectPlatform(): string {
 }
 
 export const isMacOS = /mac/i.test(detectPlatform())
+export const isWindows = /^win/i.test(detectPlatform())
 
 /**
  * 修饰键的界面写法：macOS 用符号，其余平台用文字。
