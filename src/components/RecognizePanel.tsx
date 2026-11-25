@@ -17,10 +17,10 @@ import { useApp } from '../state/store'
 import { RecognizeRegion } from './RecognizeRegion'
 
 /**
- * 框选拖动的每一帧都会触发 onChange。等手停下来再跑 OCR，
- * 否则一次拖动会排出十几条请求，而每条都要跑一遍模型。
+ * 框选拖动的每一帧都会触发 onChange。等手停下来再算 ——
+ * 否则一次拖动会排出十几条 OCR 请求和一串墨迹重算。
  */
-const REGION_OCR_DELAY = 320
+const REGION_DEBOUNCE = 320
 
 /** 以原生像素显示精排画布的二值墨迹。 */
 function InkCanvas({ hex, width, height, label }: { hex: string; width: number; height: number; label: string }) {
@@ -176,7 +176,7 @@ export function RecognizePanel() {
       })()
     }
 
-    const timer = setTimeout(start, region ? REGION_OCR_DELAY : 0)
+    const timer = setTimeout(start, region ? REGION_DEBOUNCE : 0)
     return () => {
       clearTimeout(timer)
       controller.abort()
@@ -241,51 +241,57 @@ export function RecognizePanel() {
   }
 
   /**
-   * 第一步：先生成墨迹让用户确认。
+   * 墨迹跟着图片、框选和生成方式实时更新，不需要用户点确认。
    *
-   * 这一步不需要输入文字 —— 掩膜只取决于图片、框选区域和生成方式。
-   * 用户确认（必要时调整边框）之后，才带着 `inkBox` 去匹配字符。
+   * 拖动框选时每帧都会触发，所以同样要防抖：等手停下来再算。
+   * 重新生成期间**保留旧的墨迹**，避免面板一抖一抖地跳。
    */
-  async function prepareWith(options: MaskOptions) {
-    if (!image || inkBusy) return
+  useEffect(() => {
+    if (!open || !image) {
+      setInk(null)
+      setInkBusy(false)
+      return
+    }
 
     const requested = image.path
-    setInkBusy(true)
-    setError(null)
-    setReport(null)
-    try {
-      const preview = await api.previewInk(requested, region, options)
-      // 生成期间用户可能换了图或关了面板，迟到的结果要丢掉
-      if (useApp.getState().recognizeImage?.path !== requested) return
-      setInk(preview)
-      setInkBox(preview.bounds)
-    } catch (cause) {
-      if (useApp.getState().recognizeImage?.path === requested) {
-        setError(cause instanceof Error ? cause.message : String(cause))
-      }
-    } finally {
-      setInkBusy(false)
+    const options: MaskOptions = { method, polarity }
+    let cancelled = false
+
+    const timer = setTimeout(() => {
+      setInkBusy(true)
+      void (async () => {
+        try {
+          const preview = await api.previewInk(requested, region, options)
+          // 生成期间换了图/关了面板/改了参数，这批结果就是过期的
+          if (cancelled || useApp.getState().recognizeImage?.path !== requested) return
+          setInk(preview)
+          setInkBox(preview.bounds)
+          setError(null)
+        } catch (cause) {
+          if (cancelled || useApp.getState().recognizeImage?.path !== requested) return
+          // 算不出墨迹（比如框选里没字）时把旧图收掉，否则会一直显示上一块
+          setInk(null)
+          setInkBox(null)
+          setError(cause instanceof Error ? cause.message : String(cause))
+        } finally {
+          if (!cancelled) setInkBusy(false)
+        }
+      })()
+    }, region ? REGION_DEBOUNCE : 0)
+
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
     }
-  }
+  }, [open, image, region, method, polarity])
 
   const maskOptions: MaskOptions = { method, polarity }
 
-  async function prepare() {
-    await prepareWith(maskOptions)
-  }
-
-  /**
-   * 换生成方式或深浅：已经出过墨迹就立刻按新设置重算，
-   * 让用户直接看到两种方式结果的差别，而不是凭说明去猜。
-   */
+  /** 换生成方式或深浅：参数变了，上面的 effect 会自己重算。 */
   function changeOptions(patch: Partial<MaskOptions>) {
-    const next = { ...maskOptions, ...patch }
     if (patch.method) setMethod(patch.method)
     if (patch.polarity) setPolarity(patch.polarity)
-    setInk(null)
-    setInkBox(null)
     setReport(null)
-    if (ink) void prepareWith(next)
   }
 
   return (
@@ -372,9 +378,7 @@ export function RecognizePanel() {
               setRegion(next)
               setReport(null)
               setError(null)
-              // 框选换了，之前的墨迹和边框都作废，回到"确认墨迹"那一步
-              setInk(null)
-              setInkBox(null)
+              // 墨迹由上面的 effect 自动重算；先留着旧的，避免面板在重算期间整块消失
             }}
           />
         ) : null}
@@ -458,8 +462,7 @@ export function RecognizePanel() {
           className="dir-form"
           onSubmit={(event) => {
             event.preventDefault()
-            // 还没出墨迹 → 先生成；已经确认过 → 直接匹配
-            void (ink ? run() : prepare())
+            void run()
           }}
         >
           <input
@@ -472,23 +475,20 @@ export function RecognizePanel() {
             spellCheck={false}
             onChange={(event) => setText(event.target.value)}
           />
-          <button
-            type="submit"
-            disabled={busy || inkBusy || !hasSource || (Boolean(ink) && !text.trim())}
-          >
-            {inkBusy
-              ? '生成墨迹…'
-              : busy
-                ? '识别中…'
-                : ink
-                  ? '确认，开始匹配'
-                  : '查看墨迹'}
+          <button type="submit" disabled={busy || !hasSource || !text.trim()}>
+            {busy ? '识别中…' : '开始匹配'}
           </button>
         </form>
 
         {ink ? (
           <p className="match-hint">
-            确认边框后开始匹配。想换范围就点上面的「重置框选」，或直接改输入框里的文字。
+            墨迹跟着框选实时更新；方框里的部分参与匹配，拖动可以排除旁边的文字。
+          </p>
+        ) : null}
+
+        {inkBusy ? (
+          <p className="match-hint" role="status">
+            正在生成墨迹…
           </p>
         ) : null}
 
