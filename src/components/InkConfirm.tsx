@@ -189,10 +189,6 @@ export function InkConfirm({ preview, box, method, disabled, onChange }: Props) 
           ))}
         </div>
       </div>
-
-      <p className="ink-confirm-hint">
-        框外内容不参与匹配。拖方框移动、拖四角缩放，在空白处拖拽重新框。
-      </p>
     </section>
   )
 }

@@ -3,7 +3,7 @@ import type { RecognizeReport } from '../types/font'
 import { ensureFace, faceFamily } from '../lib/fontFaces'
 import { api, isTauriRuntime } from '../lib/ipc'
 import { isMacOS } from '../lib/platform'
-import { recognizeImageExtensions, recognizeImageFormats } from '../lib/recognizeImage'
+import { recognizeImageExtensions } from '../lib/recognizeImage'
 import type {
   ImageRegion,
   InkBounds,
@@ -268,11 +268,7 @@ export function RecognizePanel() {
         </header>
 
         <p className="modal-note">
-          {capture
-            ? '已从剪贴板读到截图。输入图里显示的文字，FontNest 会在'
-            : '选一张截图，输入图里显示的文字，FontNest 会在'}
-          <b>本机全部字体</b>
-          （包括还没安装的）里找出最像的几款。文字必须输对 —— 比对的前提就是知道画的是什么。
+          FontNest 会根据截图在<b>本机全部字体</b>（包括还没安装的）里找出最像的几款。
         </p>
 
         {capture ? (
@@ -319,14 +315,10 @@ export function RecognizePanel() {
               title={image?.path}
               aria-live="polite"
             >
-              {fileName || '还没有选择图片'}
+              {fileName || '还没有选择图片（或直接把图片拖进来）'}
             </span>
           </div>
         )}
-
-        {isTauriRuntime ? (
-          <p className="image-drop-hint">可拖入一张 {recognizeImageFormats} 图片到窗口{hasSource ? '以替换当前截图' : ''}。</p>
-        ) : null}
 
         {image ? (
           <RecognizeRegion
@@ -440,12 +432,6 @@ export function RecognizePanel() {
             {busy ? '识别中…' : '开始匹配'}
           </button>
         </form>
-
-        {ink ? (
-          <p className="match-hint">
-            墨迹跟着框选实时更新；方框里的部分参与匹配，拖动可以排除旁边的文字。
-          </p>
-        ) : null}
 
         {inkBusy ? (
           <p className="match-hint" role="status">

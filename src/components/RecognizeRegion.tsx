@@ -235,7 +235,7 @@ export function RecognizeRegion({
           })}
           <span>px</span>
         </div>
-      ) : <p className="region-hint">拖拽框选要识别的文字，也可以直接识别整图。</p>}
+      ) : null}
     </section>
   )
 }

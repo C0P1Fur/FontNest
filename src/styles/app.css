@@ -638,12 +638,6 @@ kbd {
   color: var(--faint);
 }
 
-.image-drop-hint {
-  margin: 0 0 4px;
-  font-size: 11px;
-  color: var(--muted);
-}
-
 /* ───── 墨迹确认：识别第一步，先让用户看掩膜、调边框 ───── */
 
 .ink-method {
@@ -806,13 +800,6 @@ kbd {
   cursor: nwse-resize;
 }
 
-.ink-confirm-hint {
-  margin: 6px 0 0;
-  font-size: 10.5px;
-  line-height: 1.6;
-  color: var(--faint);
-}
-
 /* ───── 候选投影比较：把拟合墨迹半透明压回原图 ───── */
 
 .match-compare {
@@ -894,10 +881,6 @@ kbd {
 }
 
 .region-coordinates,
-.region-hint {
-  min-height: 24px;
-}
-
 .region-coordinates input {
   width: 60px;
   font-variant-numeric: tabular-nums;
@@ -949,12 +932,6 @@ kbd {
 .region-handle-ne { top: 0; right: 0; cursor: nesw-resize; }
 .region-handle-sw { bottom: 0; left: 0; cursor: nesw-resize; }
 .region-handle-se { bottom: 0; right: 0; cursor: nwse-resize; }
-
-.region-hint {
-  margin: 0;
-  font-size: 11px;
-  color: var(--muted);
-}
 
 .match-hint {
   font-size: 11px;
