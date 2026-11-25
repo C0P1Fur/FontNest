@@ -5,12 +5,8 @@ import { api, isTauriRuntime } from '../lib/ipc'
 import { isMacOS } from '../lib/platform'
 import { useApp } from '../state/store'
 
-/**
- * 把 48×48 的 hex 掩膜画到 canvas 上。
- *
- * 后端把精排画布缩小为 48×48，便于并排检查对齐。
- */
-function InkCanvas({ hex, label }: { hex: string; label: string }) {
+/** 以原生像素显示精排画布的二值墨迹。 */
+function InkCanvas({ hex, width, height, label }: { hex: string; width: number; height: number; label: string }) {
   const ref = useRef<HTMLCanvasElement>(null)
 
   useEffect(() => {
@@ -18,15 +14,14 @@ function InkCanvas({ hex, label }: { hex: string; label: string }) {
     const ctx = canvas?.getContext('2d')
     if (!canvas || !ctx) return
 
-    const side = 48
-    const bytes = new Uint8Array((side * side) / 8)
+    const bytes = new Uint8Array(Math.ceil((width * height) / 8))
     for (let index = 0; index < bytes.length; index += 1) {
       // 与后端 mask_hex 对应：每字节两个 hex 字符，高半字节在前
       bytes[index] = (nibble(hex, index * 2) << 4) | nibble(hex, index * 2 + 1)
     }
 
-    const image = ctx.createImageData(side, side)
-    for (let pixel = 0; pixel < side * side; pixel += 1) {
+    const image = ctx.createImageData(width, height)
+    for (let pixel = 0; pixel < width * height; pixel += 1) {
       const set = (bytes[pixel >> 3] >> (pixel % 8)) & 1
       const value = set ? 0 : 255 // 墨是黑、底是白
       image.data[pixel * 4] = value
@@ -35,13 +30,13 @@ function InkCanvas({ hex, label }: { hex: string; label: string }) {
       image.data[pixel * 4 + 3] = 255
     }
     ctx.putImageData(image, 0, 0)
-  }, [hex])
+  }, [hex, width, height])
 
   return (
     <canvas
       ref={ref}
-      width={48}
-      height={48}
+      width={width}
+      height={height}
       className="ink-canvas"
       role="img"
       aria-label={label}
@@ -79,7 +74,7 @@ export function RecognizePanel() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [report, setReport] = useState<RecognizeReport | null>(null)
-  /** 调试模式：让后端把查询图与各候选的 48×48 掩膜一起带回来 */
+  /** 调试模式：带回原生精排画布。 */
   const [debug, setDebug] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
 
@@ -107,6 +102,7 @@ export function RecognizePanel() {
     if (open) inputRef.current?.focus()
   }, [open, capture])
 
+  const debugInk = report?.debug
   const hasSource = Boolean(capture) || Boolean(image)
   const fileName = image.split(/[\\/]/).pop() ?? ''
   const hotkeyReady = appStatus?.hotkeyReady ?? false
@@ -272,7 +268,7 @@ export function RecognizePanel() {
         </form>
 
         {/*
-          调试缩略图使用精排画布，保留查询与候选之间的相对位置。
+          调试图使用原生精排画布，可以滚动查看完整像素。
         */}
         <label className="ink-debug-toggle">
           <input
@@ -283,10 +279,10 @@ export function RecognizePanel() {
           <span>调试：显示对齐后的墨迹图</span>
         </label>
 
-        {report?.debug ? (
+        {report && debugInk ? (
           <div className="ink-debug">
             <figure className="ink-debug-query">
-              <InkCanvas hex={report.debug.query} label="用户图处理后的墨迹" />
+              <InkCanvas hex={debugInk.query} width={debugInk.width} height={debugInk.height} label="用户图处理后的墨迹" />
               <figcaption>查询图 · 精排参考</figcaption>
             </figure>
 
@@ -296,7 +292,9 @@ export function RecognizePanel() {
                 return (
                   <figure key={candidate.fontId}>
                     <InkCanvas
-                      hex={report.debug?.renderings[index] ?? ''}
+                      hex={debugInk.renderings[index] ?? ''}
+                      width={debugInk.width}
+                      height={debugInk.height}
                       label={`候选 ${index + 1} 处理后的墨迹`}
                     />
                     <figcaption>
@@ -326,7 +324,7 @@ export function RecognizePanel() {
         {report ? (
           <>
             <p className="match-hint">
-              扫描 {report.considered} 个字体面，{report.eligible} 个可比对，精排 {report.refined} 个，
+              扫描 {report.considered} 个字体面，{report.eligible} 个可比对，精排 {report.refined} 个，墨迹 {report.inkWidth}×{report.inkHeight} px，
               耗时 {report.elapsedMs}ms
             </p>
 
@@ -347,7 +345,7 @@ export function RecognizePanel() {
                       >
                         {font?.family ?? candidate.fontId}
                       </span>
-                      <span className="match-score" title={`重叠 ${candidate.iou.toFixed(3)} · 轮廓 ${candidate.contour.toFixed(3)} · 结构 ${candidate.structure.toFixed(3)} · 投影 ${candidate.projection.toFixed(3)}`}>
+                      <span className="match-score" title={`字号 ${candidate.renderPx} px · 重叠 ${candidate.iou.toFixed(3)} · 轮廓 ${candidate.contour.toFixed(3)} · 结构 ${candidate.structure.toFixed(3)} · 投影 ${candidate.projection.toFixed(3)}`}>
                         <span className="match-bar">
                           <i style={{ width: `${percent}%` }} />
                         </span>

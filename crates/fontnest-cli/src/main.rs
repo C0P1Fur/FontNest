@@ -459,7 +459,9 @@ fn run_recognize(args: &[String]) -> ExitCode {
     };
 
     println!(
-        "扫描 {} 面，可比对 {} 面，精排 {} 面（无此字形 {}，读不懂 {}，失败 {}），耗时 {}ms\n",
+        "墨迹 {}×{} px，扫描 {} 面，可比对 {} 面，精排 {} 面（无此字形 {}，读不懂 {}，失败 {}），耗时 {}ms\n",
+        report.ink_width,
+        report.ink_height,
         report.considered,
         report.eligible,
         report.refined,
@@ -474,7 +476,7 @@ fn run_recognize(args: &[String]) -> ExitCode {
             .map(|font| font.family.clone())
             .unwrap_or_else(|| "?".to_string());
         println!(
-            "{:>2}. {:<30} 分数 {:.3}  重叠 {:.3}  宽高比差 {:.3}  轮廓 {:.3}  结构 {:.3}  投影 {:.3}  字距 {:+.1}  实例 {}",
+            "{:>2}. {:<30} 分数 {:.3}  重叠 {:.3}  宽高比差 {:.3}  轮廓 {:.3}  结构 {:.3}  投影 {:.3}  字号 {:.0}px  字距 {:+.1}  实例 {}",
             rank + 1,
             family,
             candidate.score,
@@ -483,62 +485,45 @@ fn run_recognize(args: &[String]) -> ExitCode {
             candidate.contour,
             candidate.structure,
             candidate.projection,
+            candidate.render_px,
             candidate.tracking,
             candidate.instance_index.map_or_else(|| "默认".to_string(), |i| i.to_string()),
         );
     }
 
-    // CLI 和桌面显示同一组精排画布缩略图。
     if let Some(debug) = report.debug.as_ref() {
-        println!("\n[调试图] 查询掩膜 hex（576 字符 = 48×48 位）：\n{}", debug.query);
-
-        println!("\n[调试图] 精排参考的 48×48 缩略图（# 是有墨）：\n");
-        print_mask(&debug.query);
+        println!("\n[调试图] 精排画布 {}×{} px，以下为终端缩略图（# 是有墨）：", debug.width, debug.height);
+        print_mask(&debug.query, debug.width as usize, debug.height as usize);
 
         for (index, rendering) in debug.renderings.iter().take(2).enumerate() {
-            let family = report
-                .candidates
-                .get(index)
-                .and_then(|candidate| library.font(&candidate.font_id))
-                .map(|font| font.family.clone())
-                .unwrap_or_else(|| "?".to_string());
-            println!("\n[调试图] 候选 #{} · {family} 的对齐缩略图：\n", index + 1);
-            print_mask(rendering);
+            let family = library.font(&report.candidates[index].font_id)
+                .map(|font| font.family.as_str()).unwrap_or("?");
+            println!("\n[调试图] 候选 #{} · {family}：", index + 1);
+            print_mask(rendering, debug.width as usize, debug.height as usize);
         }
     }
 
     ExitCode::SUCCESS
 }
 
-/// 把 48×48 的 hex 掩膜打印成 ASCII，供 `recognize --debug` 肉眼比对。
-///
-/// 编码规则与 `recognize::mask_hex` 对应：每 8 个像素打包成 1 字节，
-/// 字节的高/低半字节各写成 1 个 hex 字符（高半字节在前）。
-fn print_mask(hex: &str) {
-    const SIDE: usize = 48;
-
-    fn nibble(hex: &[u8], index: usize) -> u8 {
-        match hex.get(index).copied().unwrap_or(b'0') {
-            value @ b'0'..=b'9' => value - b'0',
-            value => value.to_ascii_lowercase().saturating_sub(b'a') + 10,
-        }
-    }
-
-    for y in 0..SIDE {
-        let mut line = String::with_capacity(SIDE);
-        for x in 0..SIDE {
-            let bit = y * SIDE + x;
-            let byte_index = bit / 8;
-            let hi = nibble(hex.as_bytes(), byte_index * 2);
-            let lo = nibble(hex.as_bytes(), byte_index * 2 + 1);
-            let offset = bit % 8;
-            // 低半字节承载字节的低 4 位，高半字节承载高 4 位
-            let set = if offset < 4 {
-                (lo >> offset) & 1
-            } else {
-                (hi >> (offset - 4)) & 1
-            };
-            line.push(if set == 1 { '#' } else { '.' });
+/// Aggregate native pixels for terminals without changing the scored masks.
+fn print_mask(hex: &str, width: usize, height: usize) {
+    if width == 0 || height == 0 { return; }
+    let bytes: Vec<_> = hex.as_bytes().chunks_exact(2).map(|digits| {
+        let digit = |value: u8| (value as char).to_digit(16).unwrap_or(0) as u8;
+        (digit(digits[0]) << 4) | digit(digits[1])
+    }).collect();
+    let columns = width.min(96);
+    let rows = height.min(27);
+    for y in 0..rows {
+        let mut line = String::with_capacity(columns);
+        for x in 0..columns {
+            let (left, right) = (x * width / columns, (x + 1) * width / columns);
+            let (top, bottom) = (y * height / rows, (y + 1) * height / rows);
+            let ink = (top..bottom).flat_map(|row| (left..right).map(move |col| row * width + col))
+                .filter(|&bit| (bytes.get(bit / 8).copied().unwrap_or(0) >> (bit % 8)) & 1 != 0)
+                .count();
+            line.push(if ink * 4 >= (right - left) * (bottom - top) { '#' } else { '.' });
         }
         println!("{line}");
     }

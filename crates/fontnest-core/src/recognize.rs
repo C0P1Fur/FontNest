@@ -15,12 +15,13 @@ use crate::assess::{Assessment, Reason};
 use crate::library::CoreError;
 use crate::model::Font;
 
-const NORM: usize = 48;
 const RENDER_PX: f32 = 96.0;
 const MAX_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
 const MAX_IMAGE_PIXELS: u64 = 20_000_000;
 const MAX_IMAGE_SIDE: u32 = 10_000;
-const WORK_SIDE: u32 = 2048;
+const MAX_INK_PIXELS: u32 = 500_000;
+const MAX_RENDER_PX: f32 = 1024.0;
+const MAX_RENDER_PIXELS: i64 = 2_000_000;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -39,6 +40,8 @@ pub struct MatchCandidate {
     #[serde(default)]
     pub tracking: f32,
     #[serde(default)]
+    pub render_px: f32,
+    #[serde(default)]
     pub instance_index: Option<usize>,
 }
 
@@ -52,6 +55,10 @@ pub struct RecognizeReport {
     pub eligible: usize,
     #[serde(default)]
     pub refined: usize,
+    #[serde(default)]
+    pub ink_width: u32,
+    #[serde(default)]
+    pub ink_height: u32,
     /// 因不含所需字形而跳过的字体数
     pub skipped: usize,
     /// **读不懂**该字体的 cmap（不支持的子表格式、表目录损坏）。
@@ -65,10 +72,12 @@ pub struct RecognizeReport {
     pub debug: Option<DebugInk>,
 }
 
-/// 调试用的 48×48 缩略图，保留原有 IPC 编码。
+/// 以原生精排画布尺寸输出逐行打包的二值掩膜。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DebugInk {
+    pub width: u32,
+    pub height: u32,
     pub query: String,
     pub renderings: Vec<String>,
 }
@@ -152,14 +161,14 @@ fn recognize_ink(
             let best = std::iter::once(None)
                 .chain(instances.into_iter().map(Some))
                 .filter_map(|instance| {
-                    let mask = render_ink(face, text, 0.0, instance)?;
-                    Some((reference.coarse_cost(&mask), instance))
+                    let mask = render_ink(face, text, RENDER_PX, 0.0, instance)?;
+                    Some((reference.coarse_cost(&mask), instance, mask.height()))
                 })
                 .min_by(|a, b| a.0.total_cmp(&b.0));
             if best.is_none() {
                 failed.fetch_add(1, Ordering::Relaxed);
             }
-            best.map(|(cost, instance)| (cost, font, instance))
+            best.map(|(cost, instance, ink_height)| (cost, font, instance, ink_height))
         })
         .collect();
 
@@ -172,7 +181,7 @@ fn recognize_ink(
         .iter()
         .take(120)
         .enumerate()
-        .find_map(|(i, (_, font, _))| {
+        .find_map(|(i, (_, font, _, _))| {
             families.insert(font.family.to_lowercase());
             (i + 1 >= 60 && families.len() >= target_families).then_some(i + 1)
         })
@@ -180,35 +189,55 @@ fn recognize_ink(
     screened.truncate(shortlist);
 
     let tracking: &[f32] = if shape::separated(&reference.mask, text) {
-        &[0.0, -1.5, 1.5, -3.0, 3.0]
+        &[-1.5, 1.5, -3.0, 3.0]
     } else {
-        &[0.0, -3.0, 3.0]
+        &[-3.0, 3.0]
     };
 
     let mut candidates: Vec<_> = screened
         .par_iter()
-        .filter_map(|(_, font, instance)| {
+        .filter_map(|(_, font, instance, ink_height)| {
             let best = read_font(Path::new(&font.file_path)).and_then(|bytes| {
                 let Assessment::Ready(face) =
                     crate::assess::assess(&bytes, font.collection_index, text)
                 else {
                     return None;
                 };
-                tracking
-                    .iter()
-                    .filter_map(|&spacing| {
-                        let mask = render_ink(face, text, spacing, *instance)?;
-                        Some((reference.refine(&mask, text), spacing))
-                    })
-                    .reduce(|best, trial| {
-                        if trial.0.score > best.0.score {
-                            trial
-                        } else {
-                            best
-                        }
-                    })
+                let estimate = RENDER_PX * reference.mask.height() as f32 / *ink_height as f32;
+                let mut best: Option<(shape::Alignment, GrayImage, f32, f32)> = None;
+                let mut previous_sizes = Vec::new();
+                for factor in [1.0, 0.975, 1.025, 0.94, 1.06] {
+                    let size = (estimate * factor).round().clamp(4.0, MAX_RENDER_PX);
+                    if previous_sizes.contains(&size) {
+                        continue;
+                    }
+                    previous_sizes.push(size);
+                    let Some(mask) = render_ink(face, text, size, 0.0, *instance) else {
+                        continue;
+                    };
+                    let alignment = reference.align(&mask);
+                    if best
+                        .as_ref()
+                        .is_none_or(|(old, _, _, _)| alignment.overlap > old.overlap)
+                    {
+                        best = Some((alignment, mask, size, 0.0));
+                    }
+                }
+                let mut best = best?;
+                let size = best.2;
+                for &step in tracking {
+                    let spacing = step * size / RENDER_PX;
+                    let Some(mask) = render_ink(face, text, size, spacing, *instance) else {
+                        continue;
+                    };
+                    let alignment = reference.align(&mask);
+                    if alignment.overlap > best.0.overlap {
+                        best = (alignment, mask, size, spacing);
+                    }
+                }
+                Some((reference.refine(&best.1, best.0), best.2, best.3))
             });
-            let Some((fit, spacing)) = best else {
+            let Some((fit, size, spacing)) = best else {
                 failed.fetch_add(1, Ordering::Relaxed);
                 return None;
             };
@@ -222,9 +251,10 @@ fn recognize_ink(
                     structure: fit.structure,
                     projection: fit.projection,
                     tracking: spacing,
+                    render_px: size,
                     instance_index: *instance,
                 },
-                debug.then(|| debug_hex(&fit.fitted)),
+                debug.then(|| mask_hex(&fit.fitted)),
             ))
         })
         .collect();
@@ -241,7 +271,9 @@ fn recognize_ink(
     dedup_scored_by_family(&mut candidates, &family_of);
     candidates.truncate(limit);
     let debug = debug.then(|| DebugInk {
-        query: debug_hex(&reference.target),
+        width: reference.target.width(),
+        height: reference.target.height(),
+        query: mask_hex(&reference.target),
         renderings: candidates
             .iter_mut()
             .map(|(_, mask)| mask.take().unwrap_or_default())
@@ -256,6 +288,8 @@ fn recognize_ink(
         considered: fonts.len(),
         eligible,
         refined: shortlist,
+        ink_width: reference.mask.width(),
+        ink_height: reference.mask.height(),
         skipped: skipped.load(Ordering::Relaxed),
         unsupported: unsupported.load(Ordering::Relaxed),
         failed: failed.load(Ordering::Relaxed),
@@ -298,17 +332,14 @@ fn dedup_scored_by_family(
     });
 }
 
-/// 把 48×48 的 0/1 掩膜压成 hex（1 位/像素 → 288 字节 → 576 个字符）。
-///
-/// 调试视图要用它把掩膜送到前端。不直接用 PNG 是为了不引入图片编码依赖 ——
-/// 前端拿 canvas 一画就行，还能保证"看到的就是用于比对的那张掩膜"。
-fn mask_hex(mask: &[u8]) -> String {
+/// 一位对应一个原生像素，末字节的未用高位补零。
+fn mask_hex(mask: &GrayImage) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(NORM * NORM / 4);
-    for chunk in mask.chunks(8) {
+    let mut out = String::with_capacity(mask.len().div_ceil(8) * 2);
+    for chunk in mask.as_raw().chunks(8) {
         let mut byte = 0u8;
         for (bit, value) in chunk.iter().enumerate() {
-            if *value != 0 {
+            if *value > 127 {
                 byte |= 1 << bit;
             }
         }
@@ -338,7 +369,7 @@ pub fn render_png(
         }
     };
     validate_text(text)?;
-    let mask = render_ink(face, text, 0.0, None)
+    let mask = render_ink(face, text, RENDER_PX, 0.0, None)
         .ok_or_else(|| CoreError::Invalid("无法生成字体墨迹".to_string()))?;
     let mut image = GrayImage::new(mask.width() + 32, mask.height() + 32);
     image::imageops::replace(&mut image, &mask, 16, 16);
@@ -396,10 +427,7 @@ fn load_image_ink_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<GrayImage
     process_image(image::DynamicImage::ImageRgba8(buffer))
 }
 
-fn process_image(mut image: image::DynamicImage) -> Result<GrayImage, CoreError> {
-    if image.width().max(image.height()) > WORK_SIDE {
-        image = image.thumbnail(WORK_SIDE, WORK_SIDE);
-    }
+fn process_image(image: image::DynamicImage) -> Result<GrayImage, CoreError> {
     let mut luma = image.to_luma8();
     let (width, height) = luma.dimensions();
     let alpha = image.to_luma_alpha8();
@@ -419,7 +447,14 @@ fn process_image(mut image: image::DynamicImage) -> Result<GrayImage, CoreError>
             dst[0] = set * 255;
         }
     }
-    shape::tight(&luma).ok_or_else(|| CoreError::Invalid("图里没有找到文字".to_string()))
+    let ink =
+        shape::tight(&luma).ok_or_else(|| CoreError::Invalid("图里没有找到文字".to_string()))?;
+    if ink.width() * ink.height() > MAX_INK_PIXELS {
+        return Err(CoreError::Invalid(
+            "文字区域太大，请裁成较短的一行后重试".to_string(),
+        ));
+    }
+    Ok(ink)
 }
 
 /// 把剪贴板里的裸像素缩成一张小预览图（PNG 字节）。
@@ -554,15 +589,17 @@ fn read_font(path: &Path) -> Option<Vec<u8>> {
 fn render_ink(
     face: swash::FontRef<'_>,
     text: &str,
+    size: f32,
     tracking: f32,
     instance: Option<usize>,
 ) -> Option<GrayImage> {
-    shape::tight(&rasterize(face, text, tracking, instance)?)
+    shape::tight(&rasterize(face, text, size, tracking, instance)?)
 }
 
 fn rasterize(
     face: swash::FontRef<'_>,
     text: &str,
+    size: f32,
     tracking: f32,
     instance: Option<usize>,
 ) -> Option<GrayImage> {
@@ -592,7 +629,7 @@ fn rasterize(
         .builder(face)
         .script(script)
         .direction(direction)
-        .size(RENDER_PX)
+        .size(size)
         .normalized_coords(coords.iter().copied());
     if tracking != 0.0 {
         builder = builder.features([("liga", 0), ("clig", 0)]);
@@ -602,7 +639,7 @@ fn rasterize(
     let mut context = swash::scale::ScaleContext::new();
     let mut scaler = context
         .builder(face)
-        .size(RENDER_PX)
+        .size(size)
         .normalized_coords(coords.iter().copied())
         .build();
     let render = swash::scale::Render::new(&[swash::scale::Source::Outline]);
@@ -610,6 +647,7 @@ fn rasterize(
     let mut pen = 0.0f32;
     let mut pieces = Vec::new();
     let mut invalid = false;
+    let mut bitmap_pixels = 0i64;
     shaper.shape_with(|cluster| {
         if invalid {
             return;
@@ -626,7 +664,8 @@ fn rasterize(
                     return;
                 }
                 let position = bitmap.placement;
-                if position.width > 8192 || position.height > 512 {
+                bitmap_pixels += i64::from(position.width) * i64::from(position.height);
+                if bitmap_pixels > MAX_RENDER_PIXELS {
                     invalid = true;
                     return;
                 }
@@ -663,7 +702,10 @@ fn rasterize(
         .map(|(_, y, b)| y + b.placement.height as i32)
         .max()?;
     let (width, height) = (right - left, bottom - top);
-    if width > 8192 || height > 512 {
+    if width > MAX_IMAGE_SIDE as i32
+        || height > MAX_IMAGE_SIDE as i32
+        || i64::from(width) * i64::from(height) > MAX_RENDER_PIXELS
+    {
         return None;
     }
     let mut mask = GrayImage::new(width as u32, height as u32);
@@ -680,12 +722,6 @@ fn rasterize(
         }
     }
     Some(mask)
-}
-
-fn debug_hex(mask: &GrayImage) -> String {
-    let preview = shape::resize(mask, NORM as u32, NORM as u32);
-    let bits: Vec<_> = preview.pixels().map(|p| (p[0] >= 64) as u8).collect();
-    mask_hex(&bits)
 }
 
 #[cfg(test)]
@@ -727,19 +763,19 @@ mod tests {
         let text = "Rag 8g";
         let a = std::fs::read(first).unwrap();
         let b = std::fs::read(second).unwrap();
-        let Some(ink_a) =
-            swash::FontRef::from_index(&a, 0).and_then(|face| render_ink(face, text, 0.0, None))
+        let Some(ink_a) = swash::FontRef::from_index(&a, 0)
+            .and_then(|face| render_ink(face, text, RENDER_PX, 0.0, None))
         else {
             return;
         };
-        let Some(ink_b) =
-            swash::FontRef::from_index(&b, 0).and_then(|face| render_ink(face, text, 0.0, None))
+        let Some(ink_b) = swash::FontRef::from_index(&b, 0)
+            .and_then(|face| render_ink(face, text, RENDER_PX, 0.0, None))
         else {
             return;
         };
         let reference = shape::Reference::new(ink_a.clone());
-        let own = reference.refine(&ink_a, text);
-        let other = reference.refine(&ink_b, text);
+        let own = reference.refine(&ink_a, reference.align(&ink_a));
+        let other = reference.refine(&ink_b, reference.align(&ink_b));
         assert_eq!(own.overlap, 1.0);
         assert!(own.score > other.score);
     }
@@ -759,6 +795,34 @@ mod tests {
     }
 
     #[test]
+    fn wide_screenshot_retains_one_pixel_detail() {
+        let mut image = GrayImage::from_pixel(3000, 24, image::Luma([255]));
+        for x in [13, 2975] {
+            for y in 7..17 {
+                image.put_pixel(x, y, image::Luma([0]));
+            }
+        }
+        let ink = process_image(image::DynamicImage::ImageLuma8(image)).unwrap();
+        assert_eq!(ink.dimensions(), (2963, 10));
+        assert_eq!(
+            ink.as_raw().iter().filter(|&&value| value == 255).count(),
+            20
+        );
+
+        let reference = shape::Reference::new(ink.clone());
+        let fit = reference.refine(&ink, reference.align(&ink));
+        assert_eq!(fit.overlap, 1.0);
+        assert_eq!(fit.fitted, reference.target);
+        assert!(reference.target.width() > 2963);
+    }
+
+    #[test]
+    fn mask_hex_preserves_native_row_order_and_partial_byte() {
+        let mask = GrayImage::from_raw(3, 3, vec![255, 0, 0, 0, 255, 0, 0, 0, 255]).unwrap();
+        assert_eq!(mask_hex(&mask), "1101");
+    }
+
+    #[test]
     fn bounded_refinement_penalizes_extreme_width() {
         let mut mask = GrayImage::new(80, 40);
         for y in 0..40 {
@@ -771,7 +835,10 @@ mod tests {
         let narrow = shape::resize(&mask, 20, 40);
         let reference = shape::Reference::new(mask.clone());
         assert!(reference.coarse_cost(&mask) < reference.coarse_cost(&narrow));
-        assert!(reference.refine(&mask, "H").score > reference.refine(&narrow, "H").score + 0.2);
+        assert!(
+            reference.refine(&mask, reference.align(&mask)).score
+                > reference.refine(&narrow, reference.align(&narrow)).score + 0.2
+        );
     }
 
     #[test]
@@ -815,6 +882,7 @@ mod tests {
             structure: 0.0,
             projection: 0.0,
             tracking: 0.0,
+            render_px: RENDER_PX,
             instance_index: None,
         }
     }

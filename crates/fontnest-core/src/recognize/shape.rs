@@ -1,6 +1,4 @@
 //! Shape scoring for the two-stage font search.
-use std::collections::BTreeMap;
-
 use image::{imageops, GrayImage};
 
 pub(super) fn resize(mask: &GrayImage, width: u32, height: u32) -> GrayImage {
@@ -52,14 +50,16 @@ pub(super) struct Reference {
     pub target: GrayImage,
     edges: Vec<bool>,
     distances: Vec<f32>,
+    ink_pixels: u32,
 }
 
 impl Reference {
     pub fn new(mask: GrayImage) -> Self {
         let coarse = resize(&mask, 256, 64);
-        let width = (aspect(&mask) * 96.0).clamp(24.0, 960.0) as u32;
-        let mut target = GrayImage::new(width + 36, 120);
-        imageops::replace(&mut target, &resize(&mask, width, 96), 18, 12);
+        let padding = (mask.height() / 10).clamp(4, 24);
+        let mut target = GrayImage::new(mask.width() + 2 * padding, mask.height() + 2 * padding);
+        imageops::replace(&mut target, &mask, i64::from(padding), i64::from(padding));
+        let ink_pixels = count_ink(&mask);
         let edges = edges(&target);
         let distances = distances(&edges, target.width() as usize);
         Self {
@@ -68,6 +68,7 @@ impl Reference {
             target,
             edges,
             distances,
+            ink_pixels,
         }
     }
 
@@ -86,45 +87,56 @@ impl Reference {
             + 0.05 * delta.min(1.0)
     }
 
-    pub fn refine(&self, candidate: &GrayImage, text: &str) -> Fit {
-        let native = aspect(candidate) / aspect(&self.mask);
-        let aspect_delta = native.ln().abs();
-        let inner_width = self.target.width() - 36;
-        let mut best = None;
-        for (sx, sy) in [
-            (1.0, 1.0),
-            (0.945, 1.0),
-            (1.055, 1.0),
-            (1.0, 0.945),
-            (1.0, 1.055),
-        ] {
-            let scale_x = native * (sx / native).clamp(0.75, 1.25);
-            let core = resize(
-                candidate,
-                (inner_width as f32 * scale_x).round().clamp(1.0, 8192.0) as u32,
-                (96.0f32 * sy).round() as u32,
-            );
-            for (dx, dy) in [(0, 0), (-2, 0), (2, 0), (0, -2), (0, 2)] {
-                let mut fitted = GrayImage::new(self.target.width(), self.target.height());
-                let x = ((fitted.width() as f32 - core.width() as f32) / 2.0 + dx as f32).round()
-                    as i64;
-                let y = ((fitted.height() as f32 - core.height() as f32) / 2.0 + dy as f32).round()
-                    as i64;
-                imageops::replace(&mut fitted, &core, x, y);
-                let overlap = iou(&self.target, &fitted);
-                if best.as_ref().is_none_or(|(score, _)| overlap > *score) {
-                    best = Some((overlap, fitted));
-                }
+    pub fn align(&self, candidate: &GrayImage) -> Alignment {
+        let (width, height) = self.target.dimensions();
+        let (candidate_w, candidate_h) = candidate.dimensions();
+        let center = (
+            (i64::from(width) - i64::from(candidate_w)).div_euclid(2),
+            (i64::from(height) - i64::from(candidate_h)).div_euclid(2),
+        );
+        let shift = i64::from((self.mask.height() / 32).clamp(1, 4));
+        let candidate_ink = count_ink(candidate);
+        let mut best = Alignment {
+            overlap: -1.0,
+            x: center.0,
+            y: center.1,
+        };
+        let neighbors = [
+            (-1, 0),
+            (1, 0),
+            (0, -1),
+            (0, 1),
+            (-1, -1),
+            (1, -1),
+            (-1, 1),
+            (1, 1),
+        ];
+        let outer = (shift > 1)
+            .then_some(shift)
+            .into_iter()
+            .flat_map(|step| neighbors.map(|(x, y)| (x * step, y * step)));
+        for (dx, dy) in std::iter::once((0, 0)).chain(neighbors).chain(outer) {
+            let (x, y) = (center.0 + dx, center.1 + dy);
+            let intersection = count_intersection(&self.target, candidate, x, y);
+            // Ink outside the reference canvas still belongs to the union.
+            let union = self.ink_pixels + candidate_ink - intersection;
+            let overlap = intersection as f32 / union.max(1) as f32;
+            if overlap > best.overlap {
+                best = Alignment { overlap, x, y };
             }
         }
-        let (overlap, fitted) = best.expect("fixed non-empty alignment search");
+        best
+    }
+
+    pub fn refine(&self, candidate: &GrayImage, alignment: Alignment) -> Fit {
+        let aspect_delta = (aspect(candidate) / aspect(&self.mask)).ln().abs();
+        let mut fitted = GrayImage::new(self.target.width(), self.target.height());
+        imageops::replace(&mut fitted, candidate, alignment.x, alignment.y);
+        let overlap = alignment.overlap;
         let contour = self.contour_similarity(&fitted);
         let structure = local_structure(&self.target, &fitted);
         let projection = 1.0 - projection_distance(&self.target, &fitted, true);
-        let mut score = 0.42 * overlap + 0.30 * contour + 0.16 * structure + 0.12 * projection;
-        if let Some(characters) = character_score(&self.mask, candidate, text) {
-            score = 0.92 * score + 0.08 * characters;
-        }
+        let score = 0.42 * overlap + 0.30 * contour + 0.16 * structure + 0.12 * projection;
         Fit {
             score: (score - (0.025 * aspect_delta).min(0.04)).clamp(0.0, 1.0),
             overlap,
@@ -153,7 +165,8 @@ impl Reference {
         };
         let distance =
             mean(&self.edges, &candidate_distances) + mean(&candidate_edges, &self.distances);
-        (-distance / 5.0).exp()
+        let tolerance = (5.0 * self.mask.height() as f32 / 96.0).max(1.0);
+        (-distance / tolerance).exp()
     }
 }
 
@@ -167,13 +180,37 @@ pub(super) struct Fit {
     pub fitted: GrayImage,
 }
 
-fn iou(a: &GrayImage, b: &GrayImage) -> f32 {
-    let (mut intersection, mut union) = (0u32, 0u32);
-    for (&a, &b) in a.as_raw().iter().zip(b.as_raw()) {
-        intersection += (a > 127 && b > 127) as u32;
-        union += (a > 127 || b > 127) as u32;
+#[derive(Clone, Copy)]
+pub(super) struct Alignment {
+    pub overlap: f32,
+    x: i64,
+    y: i64,
+}
+
+fn count_ink(mask: &GrayImage) -> u32 {
+    mask.as_raw().iter().filter(|&&pixel| pixel > 127).count() as u32
+}
+
+fn count_intersection(target: &GrayImage, candidate: &GrayImage, x: i64, y: i64) -> u32 {
+    let (tw, th) = (i64::from(target.width()), i64::from(target.height()));
+    let (cw, ch) = (i64::from(candidate.width()), i64::from(candidate.height()));
+    let (left, top) = (x.max(0), y.max(0));
+    let (right, bottom) = ((x + cw).min(tw), (y + ch).min(th));
+    if right <= left || bottom <= top {
+        return 0;
     }
-    intersection as f32 / union.max(1) as f32
+    let width = (right - left) as usize;
+    (top..bottom)
+        .map(|row| {
+            let start = (row * tw + left) as usize;
+            let source = ((row - y) * cw + left - x) as usize;
+            target.as_raw()[start..start + width]
+                .iter()
+                .zip(&candidate.as_raw()[source..source + width])
+                .filter(|(a, b)| **a > 127 && **b > 127)
+                .count() as u32
+        })
+        .sum()
 }
 
 fn edges(mask: &GrayImage) -> Vec<bool> {
@@ -265,45 +302,25 @@ fn local_structure(a: &GrayImage, b: &GrayImage) -> f32 {
     (sum / count as f32).clamp(0.0, 1.0)
 }
 
-fn spans(mask: &GrayImage, text: &str) -> Option<Vec<(char, u32, u32)>> {
-    let chars: Vec<_> = text.chars().filter(|c| !c.is_whitespace()).collect();
-    if chars.is_empty() || chars.iter().any(|&c| c as u32 > 0x024f) {
-        return None;
+pub(super) fn separated(mask: &GrayImage, text: &str) -> bool {
+    let mut count = 0;
+    for c in text.chars().filter(|c| !c.is_whitespace()) {
+        if c as u32 > 0x024f {
+            return false;
+        }
+        count += 1;
     }
-    let mut ranges = Vec::new();
-    let mut start = None;
+    let (mut runs, mut width) = (0, 0);
     for x in 0..=mask.width() {
-        let ink = x < mask.width() && (0..mask.height()).any(|y| mask[(x, y)][0] > 127);
-        if ink {
-            start.get_or_insert(x);
-        } else if let Some(left) = start.take() {
-            if x - left < 2 {
-                return None;
+        if x < mask.width() && (0..mask.height()).any(|y| mask[(x, y)][0] > 127) {
+            width += 1;
+        } else if width != 0 {
+            if width < 2 {
+                return false;
             }
-            ranges.push((left, x));
+            runs += 1;
+            width = 0;
         }
     }
-    (ranges.len() == chars.len()).then(|| {
-        chars
-            .into_iter()
-            .zip(ranges)
-            .map(|(c, (left, right))| (c, left, right))
-            .collect()
-    })
-}
-
-pub(super) fn separated(mask: &GrayImage, text: &str) -> bool {
-    spans(mask, text).is_some()
-}
-
-fn character_score(a: &GrayImage, b: &GrayImage, text: &str) -> Option<f32> {
-    let mut groups = BTreeMap::<char, (f32, u32)>::new();
-    for ((c, al, ar), (_, bl, br)) in spans(a, text)?.into_iter().zip(spans(b, text)?) {
-        let left = tight(&imageops::crop_imm(a, al, 0, ar - al, a.height()).to_image())?;
-        let right = tight(&imageops::crop_imm(b, bl, 0, br - bl, b.height()).to_image())?;
-        let pair = groups.entry(c).or_default();
-        pair.0 += iou(&resize(&left, 32, 48), &resize(&right, 32, 48));
-        pair.1 += 1;
-    }
-    Some(groups.values().map(|&(sum, n)| sum / n as f32).sum::<f32>() / groups.len() as f32)
+    count > 0 && count == runs
 }

@@ -141,6 +141,7 @@ export interface MatchCandidate {
   structure: number
   projection: number
   tracking: number
+  renderPx: number
   instanceIndex: number | null
 }
 
@@ -149,6 +150,8 @@ export interface RecognizeReport {
   considered: number
   eligible: number
   refined: number
+  inkWidth: number
+  inkHeight: number
   /** 因不含所需字形被跳过 */
   skipped: number
   /** 读不懂 cmap（不支持的子表格式/表目录损坏）—— 与 skipped 分开，避免掩盖解析失败 */
@@ -159,9 +162,11 @@ export interface RecognizeReport {
   debug?: DebugInk
 }
 
-/** 查询与各候选精排画布的 48×48 缩略图。 */
+/** 查询与各候选的原生精排画布。 */
 export interface DebugInk {
-  /** hex，1 位/像素，48×48 = 2304 位 → 576 个字符 */
+  width: number
+  height: number
+  /** 逐行排列的 hex 位图，每像素一位。 */
   query: string
   /** 与 candidates 一一对应；空串表示这个候选没保住掩膜 */
   renderings: string[]
