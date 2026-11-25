@@ -93,7 +93,7 @@ pub fn run(args: &[String]) -> ExitCode {
             continue;
         }
 
-        let Ok(report) = fontnest_core::recognize(&image, text, &fonts, 10, false) else {
+        let Ok(report) = fontnest_core::recognize(&image, text, &fonts, 10) else {
             continue;
         };
 

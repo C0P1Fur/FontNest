@@ -349,7 +349,6 @@ async function recognizeFonts(
   image: string,
   text: string,
   limit: number,
-  debug = false,
   region: ImageRegion | null = null,
   inkBox: InkBounds | null = null,
   options: MaskOptions = defaultMaskOptions,
@@ -359,7 +358,6 @@ async function recognizeFonts(
       image,
       text,
       limit,
-      debug,
       region,
       options,
       inkBox,
@@ -396,14 +394,9 @@ async function getAppStatus(): Promise<AppStatus> {
 async function recognizeFontsFromClipboard(
   text: string,
   limit: number,
-  debug = false,
 ): Promise<RecognizeReport> {
   if (isTauriRuntime) {
-    return invokeTauri<RecognizeReport>('recognize_fonts_from_clipboard', {
-      text,
-      limit,
-      debug,
-    })
+    return invokeTauri<RecognizeReport>('recognize_fonts_from_clipboard', { text, limit })
   }
   await delay(MOCK_LATENCY.install)
   return { candidates: [], considered: 0, eligible: 0, refined: 0, inkWidth: 0, inkHeight: 0, inkX: 0, inkY: 0, skipped: 0, unsupported: 0, failed: 0, elapsedMs: 0 }

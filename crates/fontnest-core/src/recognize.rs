@@ -72,9 +72,6 @@ pub struct RecognizeReport {
     /// 解析或渲染失败的字体数（损坏文件等）
     pub failed: usize,
     pub elapsed_ms: u128,
-    /// 调试视图。只有显式开启调试时才带上 —— 正常识别不留任何中间产物。
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub debug: Option<DebugInk>,
     /// 每个候选的拟合墨迹。结果列表的「投影比较」入口靠它。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub projection: Option<CandidateInk>,
@@ -92,14 +89,6 @@ pub struct CandidateInk {
     pub height: u32,
     /// 与 `candidates` 一一对应（hex，1 位/像素，低位在前）
     pub masks: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DebugInk {
-    pub width: u32,
-    pub height: u32,
-    pub query: String,
 }
 
 /// 墨迹（掩膜）的生成方式。
@@ -186,14 +175,12 @@ pub fn recognize(
     text: &str,
     fonts: &[Font],
     limit: usize,
-    debug: bool,
 ) -> Result<RecognizeReport, CoreError> {
     recognize_region(
         image_path,
         text,
         fonts,
         limit,
-        debug,
         None,
         MaskOptions::default(),
         None,
@@ -227,7 +214,6 @@ pub fn recognize_region(
     text: &str,
     fonts: &[Font],
     limit: usize,
-    debug: bool,
     region: Option<ImageRegion>,
     // 墨迹生成方式（灰度二值化 / RGB 相似颜色）与深浅
     options: MaskOptions,
@@ -241,7 +227,7 @@ pub fn recognize_region(
         None => image,
     };
     let (query, origin) = process_image(image, ink_box, options)?;
-    recognize_ink(query, origin, text, fonts, limit, started, debug)
+    recognize_ink(query, origin, text, fonts, limit, started)
 }
 
 /// 生成墨迹并返回预览，供界面在匹配之前让用户确认。
@@ -307,11 +293,10 @@ pub fn recognize_rgba(
     text: &str,
     fonts: &[Font],
     limit: usize,
-    debug: bool,
 ) -> Result<RecognizeReport, CoreError> {
     let started = Instant::now();
     let (query, origin) = load_image_ink_rgba(width, height, rgba)?;
-    recognize_ink(query, origin, text, fonts, limit, started, debug)
+    recognize_ink(query, origin, text, fonts, limit, started)
 }
 
 fn recognize_ink(
@@ -322,18 +307,9 @@ fn recognize_ink(
     fonts: &[Font],
     limit: usize,
     started: Instant,
-    debug: bool,
 ) -> Result<RecognizeReport, CoreError> {
     validate_text(text)?;
     let reference = shape::Reference::new(query);
-    if std::env::var_os("FONTNEST_DEBUG_INK").is_some() {
-        eprintln!(
-            "[debug] 查询墨迹：{}×{}，宽高比 {:.3}",
-            reference.mask.width(),
-            reference.mask.height(),
-            shape::aspect(&reference.mask)
-        );
-    }
     let skipped = AtomicUsize::new(0);
     let unsupported = AtomicUsize::new(0);
     let failed = AtomicUsize::new(0);
@@ -485,11 +461,6 @@ fn recognize_ink(
         height,
         masks,
     });
-    let debug = debug.then(|| DebugInk {
-        width,
-        height,
-        query: mask_hex(&reference.target),
-    });
 
     Ok(RecognizeReport {
         candidates: candidates
@@ -507,7 +478,6 @@ fn recognize_ink(
         unsupported: unsupported.load(Ordering::Relaxed),
         failed: failed.load(Ordering::Relaxed),
         elapsed_ms: started.elapsed().as_millis(),
-        debug,
         projection,
     })
 }
@@ -1489,7 +1459,6 @@ mod tests {
             "A",
             &[],
             3,
-            false,
             None,
             MaskOptions::default(),
             None,

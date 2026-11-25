@@ -354,15 +354,12 @@ pub async fn recognize_fonts(
     image: String,
     text: String,
     limit: usize,
-    // 调试模式：额外返回查询图与各候选的 48×48 掩膜，供前端并排展示
-    debug: Option<bool>,
     region: Option<ImageRegion>,
     // 墨迹生成方式（灰度二值化 / RGB 相似颜色）与深浅
     options: Option<MaskOptions>,
     // 用户在确认步骤里调整过的墨迹边框（相对框选区域）
     ink_box: Option<InkBounds>,
 ) -> Result<RecognizeReport, String> {
-    let debug = debug.unwrap_or(false);
     let fonts = {
         let library = state.library.lock().map_err(|_| lock_error())?;
         library.fonts().to_vec()
@@ -374,7 +371,6 @@ pub async fn recognize_fonts(
             &text,
             &fonts,
             limit,
-            debug,
             region,
             options.unwrap_or_default(),
             ink_box,
@@ -420,10 +416,7 @@ pub async fn recognize_fonts_from_clipboard(
     state: State<'_, AppState>,
     text: String,
     limit: usize,
-    // 调试模式：额外返回查询图与各候选的 48×48 掩膜
-    debug: Option<bool>,
 ) -> Result<RecognizeReport, String> {
-    let debug = debug.unwrap_or(false);
     let (width, height, rgba, fonts) = {
         let library = state.library.lock().map_err(|_| lock_error())?;
         let frame = state
@@ -443,7 +436,7 @@ pub async fn recognize_fonts_from_clipboard(
     };
 
     tauri::async_runtime::spawn_blocking(move || {
-        fontnest_core::recognize_rgba(width, height, &rgba, &text, &fonts, limit, debug)
+        fontnest_core::recognize_rgba(width, height, &rgba, &text, &fonts, limit)
     })
     .await
     .map_err(|error| error.to_string())?

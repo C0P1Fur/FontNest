@@ -161,18 +161,8 @@ export interface RecognizeReport {
   unsupported: number
   failed: number
   elapsedMs: number
-  /** 调试视图。只有开了调试模式才带上 */
-  debug?: DebugInk
   /** 每个候选的拟合墨迹，供结果列表的「投影比较」用 */
   projection?: CandidateInk
-}
-
-/** 查询墨迹的原生精排画布。 */
-export interface DebugInk {
-  width: number
-  height: number
-  /** 逐行排列的 hex 位图，每像素一位。 */
-  query: string
 }
 
 /** 精排画布上每个候选的拟合墨迹。 */

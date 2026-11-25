@@ -435,11 +435,9 @@ fn run_recognize(args: &[String]) -> ExitCode {
     let fonts = &library.fonts()[..max.min(library.fonts().len())];
 
     // 连跑多次用来看缓存效果：第 1 次冷，后续应该显著变快
-    // `--debug` 是开关而不是 `--key value`，不能用 flag() 取（它取的是下一个参数）
-    let debug = args.iter().any(|arg| arg == "--debug");
     let mut last = None;
     for round in 1..=repeat {
-        match fontnest_core::recognize(Path::new(image), &text, fonts, top, debug) {
+        match fontnest_core::recognize(Path::new(image), &text, fonts, top) {
             Ok(report) => {
                 if repeat > 1 {
                     println!("第 {round} 次：{}ms", report.elapsed_ms);
@@ -491,11 +489,6 @@ fn run_recognize(args: &[String]) -> ExitCode {
         );
     }
 
-    if let Some(debug) = report.debug.as_ref() {
-        println!("\n[调试图] 精排画布 {}×{} px，以下为终端缩略图（# 是有墨）：", debug.width, debug.height);
-        print_mask(&debug.query, debug.width as usize, debug.height as usize);
-    }
-
     if let Some(projection) = report.projection.as_ref() {
         for (index, rendering) in projection.masks.iter().take(2).enumerate() {
             let family = report
@@ -504,7 +497,7 @@ fn run_recognize(args: &[String]) -> ExitCode {
                 .and_then(|candidate| library.font(&candidate.font_id))
                 .map(|font| font.family.as_str())
                 .unwrap_or("?");
-            println!("\n[调试图] 候选 #{} · {family}：", index + 1);
+            println!("\n[候选 #{} · {family}] 拟合墨迹的终端缩略图（# 是有墨）：", index + 1);
             print_mask(rendering, projection.width as usize, projection.height as usize);
         }
     }

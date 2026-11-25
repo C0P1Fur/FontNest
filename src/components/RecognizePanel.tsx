@@ -23,53 +23,6 @@ import { RecognizeRegion } from './RecognizeRegion'
  */
 const REGION_DEBOUNCE = 320
 
-/** 以原生像素显示精排画布的二值墨迹。 */
-function InkCanvas({ hex, width, height, label }: { hex: string; width: number; height: number; label: string }) {
-  const ref = useRef<HTMLCanvasElement>(null)
-
-  useEffect(() => {
-    const canvas = ref.current
-    const ctx = canvas?.getContext('2d')
-    if (!canvas || !ctx) return
-
-    const bytes = new Uint8Array(Math.ceil((width * height) / 8))
-    for (let index = 0; index < bytes.length; index += 1) {
-      // 与后端 mask_hex 对应：每字节两个 hex 字符，高半字节在前
-      bytes[index] = (nibble(hex, index * 2) << 4) | nibble(hex, index * 2 + 1)
-    }
-
-    const image = ctx.createImageData(width, height)
-    for (let pixel = 0; pixel < width * height; pixel += 1) {
-      const set = (bytes[pixel >> 3] >> (pixel % 8)) & 1
-      const value = set ? 0 : 255 // 墨是黑、底是白
-      image.data[pixel * 4] = value
-      image.data[pixel * 4 + 1] = value
-      image.data[pixel * 4 + 2] = value
-      image.data[pixel * 4 + 3] = 255
-    }
-    ctx.putImageData(image, 0, 0)
-  }, [hex, width, height])
-
-  return (
-    <canvas
-      ref={ref}
-      width={width}
-      height={height}
-      className="ink-canvas"
-      role="img"
-      aria-label={label}
-    />
-  )
-}
-
-function nibble(hex: string, index: number): number {
-  const code = hex.charCodeAt(index)
-  if (code >= 48 && code <= 57) return code - 48 // 0-9
-  if (code >= 97 && code <= 102) return code - 87 // a-f
-  if (code >= 65 && code <= 70) return code - 55 // A-F
-  return 0
-}
-
 /**
  * 字体识别面板。
  *
@@ -107,8 +60,6 @@ export function RecognizePanel() {
   const [method, setMethod] = useState<MaskMethod>('grayscale')
   /** 灰度法下前景是深还是浅；auto 由边框像素自动判断。 */
   const [polarity, setPolarity] = useState<MaskPolarity>('auto')
-  /** 调试模式：带回原生精排画布。 */
-  const [debug, setDebug] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
   /** 最近一次 OCR 填进去的文字，记着它属于哪张图。用来区分"OCR 结果"和"用户自己改的"。 */
   const ocrSuggestion = useRef<{ image: string; text: string } | null>(null)
@@ -241,7 +192,6 @@ export function RecognizePanel() {
     }
   }, [open, image, region, method, polarity])
 
-  const debugInk = report?.debug
   const hasSource = Boolean(capture) || Boolean(image)
   const fileName = image?.path.split(/[\\/]/).pop() ?? ''
   const hotkeyReady = appStatus?.hotkeyReady ?? false
@@ -282,8 +232,8 @@ export function RecognizePanel() {
     setReport(null)
     try {
       const result = image
-        ? await api.recognizeFonts(image.path, text, 8, debug, region, inkBox, maskOptions)
-        : await api.recognizeFontsFromClipboard(text, 8, debug)
+        ? await api.recognizeFonts(image.path, text, 8, region, inkBox, maskOptions)
+        : await api.recognizeFontsFromClipboard(text, 8)
       if (isCurrentSource()) setReport(result)
     } catch (cause) {
       if (isCurrentSource()) setError(cause instanceof Error ? cause.message : String(cause))
@@ -509,53 +459,6 @@ export function RecognizePanel() {
               failed: 'OCR 未能读取截图，可以手动输入。',
             }[ocrStatus]}
           </p>
-        ) : null}
-
-        {/*
-          调试图使用原生精排画布，可以滚动查看完整像素。
-        */}
-        <label className="ink-debug-toggle">
-          <input
-            type="checkbox"
-            checked={debug}
-            onChange={(event) => setDebug(event.target.checked)}
-          />
-          <span>调试：显示对齐后的墨迹图</span>
-        </label>
-
-        {report && debugInk ? (
-          <div className="ink-debug">
-            <figure className="ink-debug-query">
-              <InkCanvas hex={debugInk.query} width={debugInk.width} height={debugInk.height} label="用户图处理后的墨迹" />
-              <figcaption>查询图 · 精排参考</figcaption>
-            </figure>
-
-            <div className="ink-debug-list">
-              {report.candidates.slice(0, 4).map((candidate, index) => {
-                const font = fonts.find((item) => item.id === candidate.fontId)
-                const mask = report.projection?.masks[index] ?? ''
-                return (
-                  <figure key={candidate.fontId}>
-                    <InkCanvas
-                      hex={mask}
-                      width={debugInk.width}
-                      height={debugInk.height}
-                      label={`候选 ${index + 1} 处理后的墨迹`}
-                    />
-                    <figcaption>
-                      {font?.family ?? candidate.fontId}
-                      <b>{Math.round(candidate.score * 100)}</b>
-                    </figcaption>
-                  </figure>
-                )
-              })}
-            </div>
-          </div>
-        ) : null}
-
-        {/* 调试开关是"下一次识别"的参数；已经出结果时要知道得重跑一遍 */}
-        {debug && report && !report.debug ? (
-          <p className="match-hint">调试已打开：再点一次「开始识别」才会带出墨迹图。</p>
         ) : null}
 
         {busy ? <p className="match-hint">正在比对本机全部字体…</p> : null}

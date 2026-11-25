@@ -27,7 +27,7 @@ try {
     & $cli render (Join-Path $fontDir.FullName 'arial.ttf') --text 'Rag 8g' --out $query
     if ($LASTEXITCODE -ne 0) { throw '参考图渲染失败' }
 
-    & $cli recognize $query --text 'Rag 8g' --top 8 --debug
+    & $cli recognize $query --text 'Rag 8g' --top 8
     if ($LASTEXITCODE -ne 0) { throw '识别失败' }
     Write-Host "参考图：$query"
 } finally {
@@ -35,7 +35,7 @@ try {
 }
 ```
 
-预期扫描 4 面、精排 4 面，得到 **Arial、Georgia、Times New Roman 三个家族**，Arial 居首。CLI 显示原始墨迹尺寸、候选字号、重叠、轮廓、结构、投影、宽高比差、字距和实例。调试输出标出精排画布尺寸，随后显示查询及前两名的终端缩略图。桌面调试直接绘制原生精排掩膜。系统缺少上述字体时，可替换为自己的 TTF/OTF，并用其中一款重新造图，验收以实际家族数为准。
+预期扫描 4 面、精排 4 面，得到 **Arial、Georgia、Times New Roman 三个家族**，Arial 居首。CLI 显示原始墨迹尺寸、候选字号、重叠、轮廓、结构、投影、宽高比差、字距和实例，随后打印前两名的拟合墨迹终端缩略图。系统缺少上述字体时，可替换为自己的 TTF/OTF，并用其中一款重新造图，验收以实际家族数为准。
 
 不设置 `FONTNEST_SANDBOX_DIR` 时，CLI 使用正常本机字库。小目录的结果可用来验收接口和同族去重，本机全库则可验证粗筛压缩到短名单。性能测量使用 release 构建，例如：
 
@@ -106,8 +106,8 @@ pnpm test
 
 ### 本次 Windows 验证
 
-- 原样运行第 1 节命令，四面输出三个家族，Arial 排第一（0.986）。参考墨迹 295×89 px，精排与调试画布 311×105 px，候选字号 96 px。
+- 原样运行第 1 节命令，四面输出三个家族，Arial 排第一（0.986）。参考墨迹 295×89 px，精排画布 311×105 px，候选字号 96 px。
 - 同一参考图在本机全库扫描 442 面、436 面可比对、精排 60 面，Arial 仍排第一。
 - 用 Windows GDI+ 独立绘制 Arial。26 px 和 125 px 的 `Rag 8g` 分别得到 80×24 和 395×116 px 的参考墨迹，均排第一。同样 26 px 的 `Rag 8g with detail` 增至 202×24 px，Arial 仍排第一。
 - `msyh.ttc --index 1` 的 `永和九年` 样本中，微软雅黑与 Microsoft YaHei UI 都得 0.990。另有一项回归覆盖 3000 px 宽图片中的两条单像素笔画及无损对齐。
-- 62 项 Rust 测试、79 项前端测试、桌面 Rust 编译检查、前端类型检查与生产构建通过。桌面选图与调试滚动未做窗口交互实测。
+- 73 项 Rust 测试、86 项前端测试、桌面 Rust 编译检查、前端类型检查与生产构建通过。桌面选图与投影比较未做窗口交互实测。
