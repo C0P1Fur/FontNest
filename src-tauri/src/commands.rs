@@ -1,7 +1,8 @@
 use tauri::State;
 
 use fontnest_core::{
-    Collection, Font, ImageRegion, ReconcileReport, RecognizeReport, ScanSummary, UiState,
+    Collection, Font, ImageRegion, InkBounds, InkPreview, MaskPolarity, ReconcileReport,
+    RecognizeReport, ScanSummary, UiState,
 };
 
 use crate::{AppState, ClipFrame};
@@ -319,6 +320,27 @@ pub async fn recognize_image_preview(image: String) -> Result<tauri::ipc::Respon
     .map_err(|error| error.to_string())?
 }
 
+/// 识别前的墨迹预览：让用户先看到掩膜、调整边框，确认之后再开始匹配。
+///
+/// 与 `recognize_fonts` 共用同一条掩膜管线，所以"看到的墨迹"就是"参与匹配的墨迹"。
+#[tauri::command]
+pub async fn preview_ink(
+    image: String,
+    region: Option<ImageRegion>,
+    polarity: Option<MaskPolarity>,
+) -> Result<InkPreview, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        fontnest_core::ink_preview(
+            std::path::Path::new(&image),
+            region,
+            polarity.unwrap_or_default(),
+        )
+        .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 /// 用已知文本在本地全部字体里做视觉比对。
 ///
 /// 几个必须注意的点：
@@ -327,14 +349,15 @@ pub async fn recognize_image_preview(image: String) -> Result<tauri::ipc::Respon
 /// · 走 `spawn_blocking`，绝不阻塞 IPC 线程。
 /// · 只读，不改任何文件 —— 识别是纯查询。
 #[tauri::command]
-pub async fn recognize_fonts(
-    state: State<'_, AppState>,
+pub async fn recognize_fonts(    state: State<'_, AppState>,
     image: String,
     text: String,
     limit: usize,
     // 调试模式：额外返回查询图与各候选的 48×48 掩膜，供前端并排展示
     debug: Option<bool>,
     region: Option<ImageRegion>,
+    // 用户在确认步骤里调整过的墨迹边框（相对框选区域）
+    ink_box: Option<InkBounds>,
 ) -> Result<RecognizeReport, String> {
     let debug = debug.unwrap_or(false);
     let fonts = {
@@ -350,6 +373,7 @@ pub async fn recognize_fonts(
             limit,
             debug,
             region,
+            ink_box,
         )
     })
     .await

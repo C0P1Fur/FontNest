@@ -1,0 +1,166 @@
+import { useRef } from 'react'
+import type { InkBounds, InkPreview } from '../lib/recognizeImage'
+
+/**
+ * 墨迹确认：把识别出来的掩膜显示出来，并允许用户调整要参与匹配的边框。
+ *
+ * 边框坐标一律用掩膜区域坐标（`preview.width` × `preview.height`），
+ * 显示尺寸怎么缩放都不影响结果。
+ */
+
+type Corner = 'nw' | 'ne' | 'sw' | 'se'
+
+interface Point {
+  x: number
+  y: number
+}
+
+type Gesture =
+  | { kind: 'draw'; start: Point }
+  | { kind: 'move'; start: Point; before: InkBounds }
+  | { kind: 'resize'; start: Point; before: InkBounds; corner: Corner }
+
+interface Props {
+  preview: InkPreview
+  box: InkBounds | null
+  disabled?: boolean
+  onChange: (box: InkBounds) => void
+}
+
+const MIN_SIZE = 4
+
+const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max)
+
+export function InkConfirm({ preview, box, disabled, onChange }: Props) {
+  const stageRef = useRef<HTMLDivElement>(null)
+  const gesture = useRef<Gesture | null>(null)
+
+  const { width, height } = preview
+  const current = box ?? preview.bounds
+
+  function toRegion(event: React.PointerEvent): Point {
+    const rect = stageRef.current?.getBoundingClientRect()
+    if (!rect || rect.width === 0 || rect.height === 0) return { x: 0, y: 0 }
+    return {
+      x: clamp(Math.round(((event.clientX - rect.left) * width) / rect.width), 0, width),
+      y: clamp(Math.round(((event.clientY - rect.top) * height) / rect.height), 0, height),
+    }
+  }
+
+  function begin(event: React.PointerEvent, kind: Gesture['kind'], corner?: Corner) {
+    if (disabled) return
+    event.preventDefault()
+    event.stopPropagation()
+    const start = toRegion(event)
+    if (kind === 'draw') {
+      gesture.current = { kind, start }
+    } else {
+      gesture.current = { kind, start, before: current, ...(corner ? { corner } : {}) } as Gesture
+    }
+  }
+
+  function update(event: React.PointerEvent) {
+    const active = gesture.current
+    if (!active) return
+    const point = toRegion(event)
+
+    if (active.kind === 'draw') {
+      const x = Math.min(active.start.x, point.x)
+      const y = Math.min(active.start.y, point.y)
+      const w = Math.abs(point.x - active.start.x)
+      const h = Math.abs(point.y - active.start.y)
+      if (w >= MIN_SIZE && h >= MIN_SIZE) onChange({ x, y, width: w, height: h })
+      return
+    }
+
+    if (active.kind === 'move') {
+      onChange({
+        ...active.before,
+        x: clamp(active.before.x + point.x - active.start.x, 0, width - active.before.width),
+        y: clamp(active.before.y + point.y - active.start.y, 0, height - active.before.height),
+      })
+      return
+    }
+
+    const { before, corner } = active
+    const onLeft = corner === 'nw' || corner === 'sw'
+    const onTop = corner === 'nw' || corner === 'ne'
+    const right = before.x + before.width
+    const bottom = before.y + before.height
+
+    const nextLeft = onLeft ? clamp(point.x, 0, right - MIN_SIZE) : before.x
+    const nextTop = onTop ? clamp(point.y, 0, bottom - MIN_SIZE) : before.y
+    const nextRight = onLeft ? right : clamp(point.x, nextLeft + MIN_SIZE, width)
+    const nextBottom = onTop ? bottom : clamp(point.y, nextTop + MIN_SIZE, height)
+    onChange({
+      x: nextLeft,
+      y: nextTop,
+      width: nextRight - nextLeft,
+      height: nextBottom - nextTop,
+    })
+  }
+
+  function end() {
+    gesture.current = null
+  }
+
+  const percent = (value: number, total: number) => `${(value / Math.max(total, 1)) * 100}%`
+
+  // 区域很窄很高时（比如竖排文字），按高度上限反推宽度，避免把面板撑爆。
+  // 关键是要保持和掩膜完全相同的比例，否则方框的位置全是错的。
+  const maxHeight = 220
+  const stageWidth = height > maxHeight ? `${Math.round((width / height) * maxHeight)}px` : '100%'
+
+  return (
+    <section className="ink-confirm" aria-label="墨迹确认">
+      <div className="ink-confirm-head">
+        <span>
+          检测到的墨迹
+          <b>{preview.polarity ? (preview.polarity === 'dark' ? '深色字' : '浅色字') : '透明背景'}</b>
+        </span>
+        <span className="ink-confirm-size">
+          {current.width} × {current.height}
+        </span>
+      </div>
+
+      <div
+        ref={stageRef}
+        className={disabled ? 'ink-stage is-disabled' : 'ink-stage'}
+        style={{ width: stageWidth, aspectRatio: `${width} / ${height}` }}
+        onPointerDown={(event) => begin(event, 'draw')}
+        onPointerMove={update}
+        onPointerUp={end}
+        onPointerCancel={end}
+      >
+        <img
+          className="ink-layer"
+          src={`data:image/png;base64,${preview.png}`}
+          alt="检测到的墨迹"
+          draggable={false}
+        />
+        <div
+          className="ink-box"
+          style={{
+            left: percent(current.x, width),
+            top: percent(current.y, height),
+            width: percent(current.width, width),
+            height: percent(current.height, height),
+          }}
+          onPointerDown={(event) => begin(event, 'move')}
+        >
+          {(['nw', 'ne', 'sw', 'se'] as Corner[]).map((corner) => (
+            <span
+              key={corner}
+              className={`ink-handle is-${corner}`}
+              onPointerDown={(event) => begin(event, 'resize', corner)}
+            />
+          ))}
+        </div>
+      </div>
+
+      <p className="ink-confirm-hint">
+        框外内容不参与匹配。拖方框移动、拖四角缩放，在空白处拖拽重新框。
+      </p>
+    </section>
+  )
+}

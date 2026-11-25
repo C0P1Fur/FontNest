@@ -82,6 +82,63 @@ pub struct DebugInk {
     pub renderings: Vec<String>,
 }
 
+/// 灰度二值化里，前景字是深还是浅。`Auto` 沿用边框像素的自动判断。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MaskPolarity {
+    #[default]
+    Auto,
+    /// 字比背景暗
+    Dark,
+    /// 字比背景亮
+    Light,
+}
+
+/// 墨迹外接框。坐标相对当前掩膜区域（也就是框选区域）的左上角。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InkBounds {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl InkBounds {
+    fn crop(self, mask: &GrayImage) -> Result<GrayImage, CoreError> {
+        if self.width == 0
+            || self.height == 0
+            || self.x.saturating_add(self.width) > mask.width()
+            || self.y.saturating_add(self.height) > mask.height()
+        {
+            return Err(CoreError::Invalid("墨迹边框超出图片范围".to_string()));
+        }
+        Ok(image::imageops::crop_imm(mask, self.x, self.y, self.width, self.height).to_image())
+    }
+}
+
+/// 墨迹预览：确认步骤要显示的东西。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InkPreview {
+    /// 掩膜 PNG（base64）。墨迹是红色、其余透明 —— 既能单独看，也能直接压在原图上比较。
+    pub png: String,
+    /// 掩膜区域尺寸（原图像素）。PNG 可能被缩小过，界面按这个尺寸拉伸即可。
+    pub width: u32,
+    pub height: u32,
+    /// 检测到的墨迹外接框，作为可调整边框的初始位置
+    pub bounds: InkBounds,
+    /// 实际采用的极性；`None` 表示这次走的是透明通道，没有"深浅"之分。
+    pub polarity: Option<MaskPolarity>,
+}
+
+/// 一块已经算好的掩膜：满尺寸、0/255，外加墨迹外接框。
+struct InkMask {
+    mask: GrayImage,
+    bounds: InkBounds,
+    polarity: Option<MaskPolarity>,
+}
+
 /// 在本地字库中以已知文本匹配图片文件。
 pub fn recognize(
     image_path: &Path,
@@ -90,7 +147,7 @@ pub fn recognize(
     limit: usize,
     debug: bool,
 ) -> Result<RecognizeReport, CoreError> {
-    recognize_region(image_path, text, fonts, limit, debug, None)
+    recognize_region(image_path, text, fonts, limit, debug, None, None)
 }
 
 /// Coordinates in the original image after its EXIF orientation is applied.
@@ -122,6 +179,8 @@ pub fn recognize_region(
     limit: usize,
     debug: bool,
     region: Option<ImageRegion>,
+    // 用户确认过的墨迹边框（相对框选区域）。给了就只比这一块，所见即所比。
+    ink_box: Option<InkBounds>,
 ) -> Result<RecognizeReport, CoreError> {
     let started = Instant::now();
     let image = decode_image(image_path)?;
@@ -129,8 +188,33 @@ pub fn recognize_region(
         Some(region) => region.crop(image)?,
         None => image,
     };
-    let query = process_image(image)?;
+    let query = process_image(image, ink_box)?;
     recognize_ink(query, text, fonts, limit, started, debug)
+}
+
+/// 生成墨迹并返回预览，供界面在匹配之前让用户确认。
+///
+/// 与 [`recognize_region`] 共用同一条掩膜管线，所以"看到的墨迹"就是"参与匹配的墨迹"。
+pub fn ink_preview(
+    image_path: &Path,
+    region: Option<ImageRegion>,
+    polarity: MaskPolarity,
+) -> Result<InkPreview, CoreError> {
+    let image = decode_image(image_path)?;
+    let (width, height) = (image.width(), image.height());
+    let image = match region {
+        Some(region) => region.crop(image)?,
+        None => image,
+    };
+    let built = build_mask(&image, polarity)?;
+    let png = mask_png(&built.mask)?;
+    Ok(InkPreview {
+        png: base64(&png),
+        width,
+        height,
+        bounds: built.bounds,
+        polarity: built.polarity,
+    })
 }
 
 pub fn image_preview_png(path: &Path) -> Result<Vec<u8>, CoreError> {
@@ -509,37 +593,158 @@ fn load_image_ink_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<GrayImage
     validate_dimensions(width, height)?;
     let buffer = image::RgbaImage::from_raw(width, height, rgba.to_vec())
         .ok_or_else(|| CoreError::Invalid("像素数据与尺寸不匹配".to_string()))?;
-    process_image(image::DynamicImage::ImageRgba8(buffer))
+    process_image(image::DynamicImage::ImageRgba8(buffer), None)
 }
 
-fn process_image(image: image::DynamicImage) -> Result<GrayImage, CoreError> {
-    let mut luma = image.to_luma8();
-    let (width, height) = luma.dimensions();
-    let alpha = image.to_luma_alpha8();
-    let transparent = alpha.pixels().filter(|p| p[1] < 242).count();
-    // A substantial transparent background makes alpha a more reliable mask than RGB.
-    if transparent * 50 > luma.len()
-        && alpha.pixels().any(|p| p[1] <= 102)
-        && alpha.pixels().any(|p| p[1] >= 242)
-    {
-        for (dst, pixel) in luma.pixels_mut().zip(alpha.pixels()) {
-            dst[0] = if pixel[1] > 102 { 255 } else { 0 };
-        }
-    } else {
-        let mask = binarize(luma.as_raw(), width as usize, height as usize)
-            .expect("decoded images have positive dimensions");
-        for (dst, set) in luma.pixels_mut().zip(mask) {
-            dst[0] = set * 255;
-        }
-    }
-    let ink =
-        shape::tight(&luma).ok_or_else(|| CoreError::Invalid("图里没有找到文字".to_string()))?;
+fn process_image(
+    image: image::DynamicImage,
+    ink_box: Option<InkBounds>,
+) -> Result<GrayImage, CoreError> {
+    let built = build_mask(&image, MaskPolarity::Auto)?;
+
+    // 用户确认的边框只用来**排除**框外内容；框内仍然要收紧到墨迹本身，
+    // 否则边框里多留的空白会被当成参考画布的一部分，对齐和评分都会偏。
+    let region = match ink_box {
+        Some(bounds) => bounds.crop(&built.mask)?,
+        None => built.mask,
+    };
+    let bounds =
+        ink_bounds(&region).ok_or_else(|| CoreError::Invalid("图里没有找到文字".to_string()))?;
+    let ink = bounds.crop(&region)?;
     if ink.width() * ink.height() > MAX_INK_PIXELS {
         return Err(CoreError::Invalid(
             "文字区域太大，请裁成较短的一行后重试".to_string(),
         ));
     }
     Ok(ink)
+}
+
+/// 算出满尺寸掩膜和墨迹外接框。故意不裁剪 —— 预览要显示整块区域，
+/// 让用户看到"哪些被算成了墨"，才谈得上确认。
+fn build_mask(image: &image::DynamicImage, polarity: MaskPolarity) -> Result<InkMask, CoreError> {
+    let luma = image.to_luma8();
+    let (width, height) = luma.dimensions();
+    let alpha = image.to_luma_alpha8();
+    let transparent = alpha.pixels().filter(|p| p[1] < 242).count();
+
+    // 透明背景本身就给出了前景，不用再猜深浅
+    let (mask, resolved) = if transparent * 50 > luma.len()
+        && alpha.pixels().any(|p| p[1] <= 102)
+        && alpha.pixels().any(|p| p[1] >= 242)
+    {
+        let mut buffer = luma.clone();
+        for (dst, pixel) in buffer.pixels_mut().zip(alpha.pixels()) {
+            dst[0] = if pixel[1] > 102 { 255 } else { 0 };
+        }
+        (buffer, None)
+    } else {
+        let (bits, resolved) = binarize_with(
+            luma.as_raw(),
+            width as usize,
+            height as usize,
+            polarity,
+        )
+        .ok_or_else(|| CoreError::Invalid("图里没有找到文字".to_string()))?;
+        let mut buffer = luma.clone();
+        for (dst, set) in buffer.pixels_mut().zip(bits) {
+            dst[0] = set * 255;
+        }
+        (buffer, Some(resolved))
+    };
+
+    let bounds =
+        ink_bounds(&mask).ok_or_else(|| CoreError::Invalid("图里没有找到文字".to_string()))?;
+    Ok(InkMask {
+        mask,
+        bounds,
+        polarity: resolved,
+    })
+}
+
+fn ink_bounds(mask: &GrayImage) -> Option<InkBounds> {
+    let (mut min_x, mut min_y) = (u32::MAX, u32::MAX);
+    let (mut max_x, mut max_y) = (0u32, 0u32);
+    let mut any = false;
+    for (x, y, pixel) in mask.enumerate_pixels() {
+        if pixel[0] > 127 {
+            any = true;
+            min_x = min_x.min(x);
+            min_y = min_y.min(y);
+            max_x = max_x.max(x);
+            max_y = max_y.max(y);
+        }
+    }
+    if !any {
+        return None;
+    }
+    Some(InkBounds {
+        x: min_x,
+        y: min_y,
+        width: max_x - min_x + 1,
+        height: max_y - min_y + 1,
+    })
+}
+
+/// 把掩膜画成"红墨 + 透明底"的 PNG。
+///
+/// 透明底是关键：同一张图既能单独看墨迹，也能以半透明压在原图上比较对齐情况。
+fn mask_png(mask: &GrayImage) -> Result<Vec<u8>, CoreError> {
+    /// 预览图的宽度上限。掩膜是 1 位信息，缩到 1400 宽足够看清，IPC 也不至于背几百 KB。
+    const PREVIEW_MAX: u32 = 1400;
+
+    let scaled = if mask.width() > PREVIEW_MAX {
+        let height =
+            ((u64::from(mask.height()) * u64::from(PREVIEW_MAX)) / u64::from(mask.width())).max(1)
+                as u32;
+        image::imageops::resize(mask, PREVIEW_MAX, height, image::imageops::FilterType::Nearest)
+    } else {
+        mask.clone()
+    };
+
+    let mut rgba = image::RgbaImage::new(scaled.width(), scaled.height());
+    for (x, y, pixel) in scaled.enumerate_pixels() {
+        rgba.put_pixel(
+            x,
+            y,
+            if pixel[0] > 127 {
+                image::Rgba([230, 57, 70, 255])
+            } else {
+                image::Rgba([0, 0, 0, 0])
+            },
+        );
+    }
+    let mut out = Vec::new();
+    rgba
+        .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+        .map_err(|error| CoreError::Io(format!("墨迹预览编码失败：{error}")))?;
+    Ok(out)
+}
+
+/// 标准 base64。只为把预览 PNG 塞进 JSON 结果 —— 不值得为此加一个依赖。
+fn base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b = [
+            chunk[0],
+            chunk.get(1).copied().unwrap_or(0),
+            chunk.get(2).copied().unwrap_or(0),
+        ];
+        let packed = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+        out.push(TABLE[(packed >> 18) as usize & 0x3f] as char);
+        out.push(TABLE[(packed >> 12) as usize & 0x3f] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[(packed >> 6) as usize & 0x3f] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[packed as usize & 0x3f] as char
+        } else {
+            '='
+        });
+    }
+    out
 }
 
 /// 把剪贴板里的裸像素缩成一张小预览图（PNG 字节）。
@@ -580,41 +785,60 @@ fn encode_preview(image: image::DynamicImage) -> Result<Vec<u8>, CoreError> {
 ///
 /// 极性靠边框像素判断：截图通常文字在中间、背景铺满四周，
 /// 所以"边框是亮的" → 文字是暗的。比统计墨量多数派更稳。
-fn binarize(raw: &[u8], width: usize, height: usize) -> Option<Vec<u8>> {
+/// 灰度二值化。返回掩膜和**实际采用的极性** —— `Auto` 时是判定结果，
+/// 界面要把它显示给用户（"自动判定：深色字"）。
+fn binarize_with(
+    raw: &[u8],
+    width: usize,
+    height: usize,
+    polarity: MaskPolarity,
+) -> Option<(Vec<u8>, MaskPolarity)> {
     if width == 0 || height == 0 || raw.len() < width * height {
         return None;
     }
 
     let threshold = otsu(raw);
 
-    let mut border_sum = 0u64;
-    let mut border_count = 0u64;
-    for x in 0..width {
-        border_sum += raw[x] as u64;
-        border_sum += raw[(height - 1) * width + x] as u64;
-        border_count += 2;
-    }
-    for y in 0..height {
-        border_sum += raw[y * width] as u64;
-        border_sum += raw[y * width + width - 1] as u64;
-        border_count += 2;
-    }
-    let light_background = border_sum / border_count.max(1) > 127;
+    let resolved = match polarity {
+        MaskPolarity::Auto => {
+            // 极性靠边框像素判断：截图通常文字在中间、背景铺满四周，
+            // 所以"边框是亮的" → 文字是暗的。
+            let mut border_sum = 0u64;
+            let mut border_count = 0u64;
+            for x in 0..width {
+                border_sum += raw[x] as u64;
+                border_sum += raw[(height - 1) * width + x] as u64;
+                border_count += 2;
+            }
+            for y in 0..height {
+                border_sum += raw[y * width] as u64;
+                border_sum += raw[y * width + width - 1] as u64;
+                border_count += 2;
+            }
+            if border_sum / border_count.max(1) > 127 {
+                MaskPolarity::Dark
+            } else {
+                MaskPolarity::Light
+            }
+        }
+        fixed => fixed,
+    };
 
     let mut mask = vec![0u8; width * height];
     for index in 0..width * height {
         let value = raw[index];
-        let ink = if light_background {
-            value < threshold
-        } else {
-            value > threshold
+        let ink = match resolved {
+            // 浅色字：比阈值亮的才是墨
+            MaskPolarity::Light => value > threshold,
+            // 深色字（Auto 到这里已经解析完）
+            _ => value < threshold,
         };
         if ink {
             mask[index] = 1;
         }
     }
 
-    Some(mask)
+    Some((mask, resolved))
 }
 
 fn otsu(raw: &[u8]) -> u8 {
@@ -946,9 +1170,80 @@ mod tests {
         assert!(outside.is_err(), "越界的框选必须报错");
     }
 
+    /// 墨迹预览要给的是"掩膜 + 检测到的外接框"，界面据此摆初始方框。
     #[test]
-    fn image_region_excludes_ink_outside_selection() {
-        let mut source = GrayImage::from_pixel(60, 20, image::Luma([255]));
+    fn ink_preview_reports_the_detected_bounds() {
+        let path =
+            std::env::temp_dir().join(format!("fontnest-ink-preview-{}.png", std::process::id()));
+        let mut image = image::RgbaImage::from_pixel(80, 40, image::Rgba([255, 255, 255, 255]));
+        for x in 20..60 {
+            for y in 12..28 {
+                image.put_pixel(x, y, image::Rgba([0, 0, 0, 255]));
+            }
+        }
+        image.save(&path).unwrap();
+
+        let preview = ink_preview(&path, None, MaskPolarity::Auto);
+        std::fs::remove_file(path).unwrap();
+
+        let preview = preview.unwrap();
+        // 掩膜区域是整张图，外接框恰好框住那块墨
+        assert_eq!((preview.width, preview.height), (80, 40));
+        assert_eq!(
+            preview.bounds,
+            InkBounds {
+                x: 20,
+                y: 12,
+                width: 40,
+                height: 16
+            }
+        );
+        // 白底黑字 → 自动判定为深色字
+        assert_eq!(preview.polarity, Some(MaskPolarity::Dark));
+        assert!(preview.png.starts_with("iVBORw0KGgo"), "必须是 base64 的 PNG");
+    }
+
+    /// 用户确认的边框要真的裁掉框外内容：框越小，比对的墨迹越少。
+    #[test]
+    fn confirmed_box_crops_the_mask() {
+        let mut image = image::RgbaImage::from_pixel(60, 20, image::Rgba([255, 255, 255, 255]));
+        // 左右各一竖条，中间空
+        for x in [5, 50] {
+            for y in 6..14 {
+                image.put_pixel(x, y, image::Rgba([0, 0, 0, 255]));
+            }
+        }
+        let source = image::DynamicImage::ImageRgba8(image);
+
+        let both = process_image(source.clone(), None).unwrap();
+        let only_left = process_image(
+            source,
+            Some(InkBounds {
+                x: 0,
+                y: 0,
+                width: 30,
+                height: 20,
+            }),
+        )
+        .unwrap();
+
+        assert_eq!(both.width(), 46, "不给边框时用检测到的外接框");
+        assert_eq!(only_left.width(), 1, "给了边框就只留框内的那条");
+    }
+
+    #[test]
+    fn base64_matches_known_vectors() {
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"f"), "Zg==");
+        assert_eq!(base64(b"fo"), "Zm8=");
+        assert_eq!(base64(b"foo"), "Zm9v");
+        assert_eq!(base64(b"foob"), "Zm9vYg==");
+        assert_eq!(base64(b"fooba"), "Zm9vYmE=");
+        assert_eq!(base64(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[test]
+    fn image_region_excludes_ink_outside_selection() {        let mut source = GrayImage::from_pixel(60, 20, image::Luma([255]));
         for x in [8, 50] {
             for y in 7..15 {
                 source.put_pixel(x, y, image::Luma([0]));
@@ -961,7 +1256,7 @@ mod tests {
             width: 16,
             height: 14,
         };
-        let ink = process_image(region.crop(image.clone()).unwrap()).unwrap();
+        let ink = process_image(region.crop(image.clone()).unwrap(), None).unwrap();
         assert_eq!(ink.dimensions(), (1, 8));
         assert!(ImageRegion { width: 0, ..region }
             .crop(image.clone())
@@ -977,7 +1272,7 @@ mod tests {
                 image.put_pixel(x, y, image::Luma([0]));
             }
         }
-        let ink = process_image(image::DynamicImage::ImageLuma8(image)).unwrap();
+        let ink = process_image(image::DynamicImage::ImageLuma8(image), None).unwrap();
         assert_eq!(ink.dimensions(), (2963, 10));
         assert_eq!(
             ink.as_raw().iter().filter(|&&value| value == 255).count(),

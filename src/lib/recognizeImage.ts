@@ -7,6 +7,24 @@ export interface ImageRegion {
   height: number
 }
 
+/** 灰度二值化里前景字是深还是浅；`auto` 沿用边框像素的自动判断。 */
+export type MaskPolarity = 'auto' | 'dark' | 'light'
+
+/** 墨迹外接框，坐标相对当前掩膜区域（框选区域）。 */
+export type InkBounds = ImageRegion
+
+/** 识别前给用户确认的墨迹预览。 */
+export interface InkPreview {
+  /** 掩膜 PNG（base64，不含前缀）。墨迹是红色、其余透明。 */
+  png: string
+  /** 掩膜区域尺寸（原图像素）。PNG 可能被缩小过，界面按这个尺寸拉伸。 */
+  width: number
+  height: number
+  bounds: InkBounds
+  /** 实际采用的极性；null 表示走的是透明通道，没有深浅之分 */
+  polarity: MaskPolarity | null
+}
+
 // The core enables PNG/JPEG. The Windows desktop build also enables BMP via arboard.
 export const recognizeImageExtensions = ['png', 'jpg', 'jpeg', ...(isWindows ? ['bmp'] : [])]
 export const recognizeImageFormats = isWindows ? 'PNG / JPEG / BMP' : 'PNG / JPEG'

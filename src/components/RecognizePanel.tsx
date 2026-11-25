@@ -4,7 +4,8 @@ import { ensureFace, faceFamily } from '../lib/fontFaces'
 import { api, isTauriRuntime } from '../lib/ipc'
 import { isMacOS } from '../lib/platform'
 import { recognizeImageExtensions, recognizeImageFormats } from '../lib/recognizeImage'
-import type { ImageRegion } from '../lib/recognizeImage'
+import type { ImageRegion, InkBounds, InkPreview } from '../lib/recognizeImage'
+import { InkConfirm } from './InkConfirm'
 import { useApp } from '../state/store'
 import { RecognizeRegion } from './RecognizeRegion'
 
@@ -87,6 +88,11 @@ export function RecognizePanel() {
   const [error, setError] = useState<string | null>(null)
   const [report, setReport] = useState<RecognizeReport | null>(null)
   const [region, setRegion] = useState<ImageRegion | null>(null)
+  /** 第一阶段产物：墨迹预览。用户确认后才开始匹配。 */
+  const [ink, setInk] = useState<InkPreview | null>(null)
+  /** 用户调整后的墨迹边框（相对框选区域）。null 表示沿用检测到的外接框。 */
+  const [inkBox, setInkBox] = useState<InkBounds | null>(null)
+  const [inkBusy, setInkBusy] = useState(false)
   /** 调试模式：带回原生精排画布。 */
   const [debug, setDebug] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
@@ -110,6 +116,9 @@ export function RecognizePanel() {
     setRegion(null)
     setReport(null)
     setError(null)
+    // 换图/重新打开都要从"确认墨迹"重新开始，不能沿用上一张的掩膜
+    setInk(null)
+    setInkBox(null)
   }, [open, image, capture])
 
   useEffect(() => {
@@ -210,13 +219,41 @@ export function RecognizePanel() {
     setReport(null)
     try {
       const result = image
-        ? await api.recognizeFonts(image.path, text, 8, debug, region)
+        ? await api.recognizeFonts(image.path, text, 8, debug, region, inkBox)
         : await api.recognizeFontsFromClipboard(text, 8, debug)
       if (isCurrentSource()) setReport(result)
     } catch (cause) {
       if (isCurrentSource()) setError(cause instanceof Error ? cause.message : String(cause))
     } finally {
       setBusy(false)
+    }
+  }
+
+  /**
+   * 第一步：先生成墨迹让用户确认。
+   *
+   * 这一步不需要输入文字 —— 掩膜只取决于图片和框选区域。
+   * 用户确认（必要时调整边框）之后，才带着 `inkBox` 去匹配字符。
+   */
+  async function prepare() {
+    if (!image || inkBusy) return
+
+    const requested = image.path
+    setInkBusy(true)
+    setError(null)
+    setReport(null)
+    try {
+      const preview = await api.previewInk(requested, region)
+      // 生成期间用户可能换了图或关了面板，迟到的结果要丢掉
+      if (useApp.getState().recognizeImage?.path !== requested) return
+      setInk(preview)
+      setInkBox(preview.bounds)
+    } catch (cause) {
+      if (useApp.getState().recognizeImage?.path === requested) {
+        setError(cause instanceof Error ? cause.message : String(cause))
+      }
+    } finally {
+      setInkBusy(false)
     }
   }
 
@@ -304,6 +341,9 @@ export function RecognizePanel() {
               setRegion(next)
               setReport(null)
               setError(null)
+              // 框选换了，之前的墨迹和边框都作废，回到"确认墨迹"那一步
+              setInk(null)
+              setInkBox(null)
             }}
           />
         ) : null}
@@ -331,11 +371,28 @@ export function RecognizePanel() {
           </p>
         )}
 
+        {/*
+          两步走：先出墨迹让用户确认（这一步不需要输入文字），
+          确认之后再匹配字符。这样"参与比对的那块墨迹"是用户看过的。
+        */}
+        {ink ? (
+          <InkConfirm
+            preview={ink}
+            box={inkBox}
+            disabled={busy}
+            onChange={(next) => {
+              setInkBox(next)
+              setReport(null)
+            }}
+          />
+        ) : null}
+
         <form
           className="dir-form"
           onSubmit={(event) => {
             event.preventDefault()
-            void run()
+            // 还没出墨迹 → 先生成；已经确认过 → 直接匹配
+            void (ink ? run() : prepare())
           }}
         >
           <input
@@ -348,10 +405,25 @@ export function RecognizePanel() {
             spellCheck={false}
             onChange={(event) => setText(event.target.value)}
           />
-          <button type="submit" disabled={busy || !hasSource || !text.trim()}>
-            {busy ? '识别中…' : '开始识别'}
+          <button
+            type="submit"
+            disabled={busy || inkBusy || !hasSource || (Boolean(ink) && !text.trim())}
+          >
+            {inkBusy
+              ? '生成墨迹…'
+              : busy
+                ? '识别中…'
+                : ink
+                  ? '确认，开始匹配'
+                  : '查看墨迹'}
           </button>
         </form>
+
+        {ink ? (
+          <p className="match-hint">
+            确认边框后开始匹配。想换范围就点上面的「重置框选」，或直接改输入框里的文字。
+          </p>
+        ) : null}
 
         {/* 有框选时也会重跑 OCR，所以提示不能只在没框选时显示 */}
         {image && ocrStatus ? (

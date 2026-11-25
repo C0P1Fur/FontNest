@@ -135,6 +135,7 @@ pub fn run() {
             commands::recognize_image_preview,
             commands::recognize_fonts,
             commands::read_ocr_image,
+            commands::preview_ink,
             commands::recognize_fonts_from_clipboard,
             commands::get_ui_state,
             commands::save_ui_state,

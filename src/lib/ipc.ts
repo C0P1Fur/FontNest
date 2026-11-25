@@ -8,7 +8,7 @@ import type {
   RecognizeReport,
 } from '../types/font'
 import { mockFonts } from '../data/mockFonts'
-import type { ImageRegion } from './recognizeImage'
+import type { ImageRegion, InkBounds, InkPreview, MaskPolarity } from './recognizeImage'
 
 /**
  * 前端与 Rust 之间唯一的接缝。
@@ -350,12 +350,33 @@ async function recognizeFonts(
   limit: number,
   debug = false,
   region: ImageRegion | null = null,
+  inkBox: InkBounds | null = null,
 ): Promise<RecognizeReport> {
   if (isTauriRuntime) {
-    return invokeTauri<RecognizeReport>('recognize_fonts', { image, text, limit, debug, region })
+    return invokeTauri<RecognizeReport>('recognize_fonts', {
+      image,
+      text,
+      limit,
+      debug,
+      region,
+      inkBox,
+    })
   }
   await delay(MOCK_LATENCY.install)
   return { candidates: [], considered: 0, eligible: 0, refined: 0, inkWidth: 0, inkHeight: 0, skipped: 0, unsupported: 0, failed: 0, elapsedMs: 0 }
+}
+
+/**
+ * 识别前的墨迹预览：界面上先让用户看到掩膜、调整边框，确认之后再开始匹配。
+ *
+ * 与 `recognizeFonts` 共用同一条核心管线，所以预览出来的墨迹就是参与匹配的墨迹。
+ */
+function previewInk(
+  image: string,
+  region: ImageRegion | null = null,
+  polarity: MaskPolarity = 'auto',
+): Promise<InkPreview> {
+  return invokeTauri<InkPreview>('preview_ink', { image, region, polarity })
 }
 
 /* ───────────── 热键 + 剪贴板截图 ───────────── */
@@ -439,6 +460,7 @@ export const api = {
   deleteCollection,
   setCollectionFonts,
   recognizeImagePreview,
+  previewInk,
   recognizeFonts,
   readOcrImage,
   recognizeFontsFromClipboard,
