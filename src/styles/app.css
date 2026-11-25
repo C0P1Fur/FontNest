@@ -765,6 +765,45 @@ kbd {
   color: var(--faint);
 }
 
+/* ───── 候选投影比较：把拟合墨迹半透明压回原图 ───── */
+
+.match-compare {
+  color: #e63946;
+}
+
+.compare-modal {
+  max-width: 860px;
+}
+
+.compare-hint {
+  margin: 0 0 10px;
+  font-size: 11px;
+  line-height: 1.7;
+  color: var(--muted);
+}
+
+.compare-stage {
+  position: relative;
+  overflow: hidden;
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.compare-base {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: fill;
+}
+
+.compare-mask {
+  position: absolute;
+  image-rendering: pixelated;
+  pointer-events: none;
+}
+
 .recognize-region {
   margin: 10px 0 6px;
   padding: 10px;

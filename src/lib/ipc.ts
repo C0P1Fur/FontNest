@@ -366,7 +366,7 @@ async function recognizeFonts(
     })
   }
   await delay(MOCK_LATENCY.install)
-  return { candidates: [], considered: 0, eligible: 0, refined: 0, inkWidth: 0, inkHeight: 0, skipped: 0, unsupported: 0, failed: 0, elapsedMs: 0 }
+  return { candidates: [], considered: 0, eligible: 0, refined: 0, inkWidth: 0, inkHeight: 0, inkX: 0, inkY: 0, skipped: 0, unsupported: 0, failed: 0, elapsedMs: 0 }
 }
 
 /**
@@ -406,7 +406,7 @@ async function recognizeFontsFromClipboard(
     })
   }
   await delay(MOCK_LATENCY.install)
-  return { candidates: [], considered: 0, eligible: 0, refined: 0, inkWidth: 0, inkHeight: 0, skipped: 0, unsupported: 0, failed: 0, elapsedMs: 0 }
+  return { candidates: [], considered: 0, eligible: 0, refined: 0, inkWidth: 0, inkHeight: 0, inkX: 0, inkY: 0, skipped: 0, unsupported: 0, failed: 0, elapsedMs: 0 }
 }
 
 /**

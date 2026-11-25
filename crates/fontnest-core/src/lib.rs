@@ -30,7 +30,8 @@ pub use model::{Axis, Category, Font, Format, ScanSummary, Source, UnsupportedEx
 pub use paths::{data_dir, platform_dirs, FontDir};
 pub use recognize::{
     image_preview_png, ink_preview, preview_png, recognize, recognize_region, recognize_rgba,
-    render_png, ImageRegion, InkBounds, InkPreview, MaskMethod, MaskOptions, MaskPolarity,
+    render_png, CandidateInk, ImageRegion, InkBounds, InkPreview, MaskMethod, MaskOptions,
+    MaskPolarity,
     MatchCandidate, RecognizeReport,
 };
 pub use scan::{scan_dirs, ScanResult};

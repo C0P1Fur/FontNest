@@ -59,6 +59,11 @@ pub struct RecognizeReport {
     pub ink_width: u32,
     #[serde(default)]
     pub ink_height: u32,
+    /// 墨迹外接框在**框选区域**里的左上角。界面靠它把精排画布摆回原图位置。
+    #[serde(default)]
+    pub ink_x: u32,
+    #[serde(default)]
+    pub ink_y: u32,
     /// 因不含所需字形而跳过的字体数
     pub skipped: usize,
     /// **读不懂**该字体的 cmap（不支持的子表格式、表目录损坏）。
@@ -70,16 +75,31 @@ pub struct RecognizeReport {
     /// 调试视图。只有显式开启调试时才带上 —— 正常识别不留任何中间产物。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub debug: Option<DebugInk>,
+    /// 每个候选的拟合墨迹。结果列表的「投影比较」入口靠它。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub projection: Option<CandidateInk>,
 }
 
-/// 以原生精排画布尺寸输出逐行打包的二值掩膜。
+/// 精排画布上每个候选的拟合墨迹。
+///
+/// 画布 = 查询墨迹的外接框 + 四边留白，所以同一块画布既能画查询墨迹，
+/// 也能画某个候选按各自字号/字距/对齐方式重画出的结果 —— 两者天然重合，
+/// 正是"透明投影比较"要的东西。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CandidateInk {
+    pub width: u32,
+    pub height: u32,
+    /// 与 `candidates` 一一对应（hex，1 位/像素，低位在前）
+    pub masks: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DebugInk {
     pub width: u32,
     pub height: u32,
     pub query: String,
-    pub renderings: Vec<String>,
 }
 
 /// 墨迹（掩膜）的生成方式。
@@ -220,8 +240,8 @@ pub fn recognize_region(
         Some(region) => region.crop(image)?,
         None => image,
     };
-    let query = process_image(image, ink_box, options)?;
-    recognize_ink(query, text, fonts, limit, started, debug)
+    let (query, origin) = process_image(image, ink_box, options)?;
+    recognize_ink(query, origin, text, fonts, limit, started, debug)
 }
 
 /// 生成墨迹并返回预览，供界面在匹配之前让用户确认。
@@ -290,12 +310,14 @@ pub fn recognize_rgba(
     debug: bool,
 ) -> Result<RecognizeReport, CoreError> {
     let started = Instant::now();
-    let query = load_image_ink_rgba(width, height, rgba)?;
-    recognize_ink(query, text, fonts, limit, started, debug)
+    let (query, origin) = load_image_ink_rgba(width, height, rgba)?;
+    recognize_ink(query, origin, text, fonts, limit, started, debug)
 }
 
 fn recognize_ink(
     query: GrayImage,
+    // 墨迹外接框在框选区域里的左上角，界面对齐投影时要用
+    origin: (u32, u32),
     text: &str,
     fonts: &[Font],
     limit: usize,
@@ -435,11 +457,12 @@ fn recognize_ink(
                     render_px: size,
                     instance_index: *instance,
                 },
-                debug.then(|| mask_hex(&fit.fitted)),
+                // 先留着图，等去重截断之后再编码 —— 短名单有几十个，
+                // 给最终没进结果的候选做 hex 是白费
+                Some(fit.fitted),
             ))
         })
         .collect();
-
     candidates.sort_by(|a, b| {
         b.0.score
             .total_cmp(&a.0.score)
@@ -451,14 +474,21 @@ fn recognize_ink(
         .collect();
     dedup_scored_by_family(&mut candidates, &family_of);
     candidates.truncate(limit);
+
+    let (width, height) = (reference.target.width(), reference.target.height());
+    let masks: Vec<String> = candidates
+        .iter()
+        .map(|(_, ink)| ink.as_ref().map(mask_hex).unwrap_or_default())
+        .collect();
+    let projection = (!masks.is_empty()).then(|| CandidateInk {
+        width,
+        height,
+        masks,
+    });
     let debug = debug.then(|| DebugInk {
-        width: reference.target.width(),
-        height: reference.target.height(),
+        width,
+        height,
         query: mask_hex(&reference.target),
-        renderings: candidates
-            .iter_mut()
-            .map(|(_, mask)| mask.take().unwrap_or_default())
-            .collect(),
     });
 
     Ok(RecognizeReport {
@@ -471,11 +501,14 @@ fn recognize_ink(
         refined: shortlist,
         ink_width: reference.mask.width(),
         ink_height: reference.mask.height(),
+        ink_x: origin.0,
+        ink_y: origin.1,
         skipped: skipped.load(Ordering::Relaxed),
         unsupported: unsupported.load(Ordering::Relaxed),
         failed: failed.load(Ordering::Relaxed),
         elapsed_ms: started.elapsed().as_millis(),
         debug,
+        projection,
     })
 }
 
@@ -499,7 +532,7 @@ fn validate_text(text: &str) -> Result<(), CoreError> {
 /// 同一个族的 Regular / Bold / Italic 渲染出来是同一套字形设计，分数几乎一样，
 /// 让它们各占一个名额对用户没有任何信息量。
 fn dedup_scored_by_family(
-    scored: &mut Vec<(MatchCandidate, Option<String>)>,
+    scored: &mut Vec<(MatchCandidate, Option<GrayImage>)>,
     family_of: &HashMap<&str, &str>,
 ) {
     let mut seen: HashSet<String> = HashSet::new();
@@ -644,25 +677,30 @@ pub fn ocr_image_png(path: &Path, region: Option<ImageRegion>) -> Result<Vec<u8>
     Ok(bytes.into_inner())
 }
 
-fn load_image_ink_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<GrayImage, CoreError> {
+fn load_image_ink_rgba(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+) -> Result<(GrayImage, (u32, u32)), CoreError> {
     validate_dimensions(width, height)?;
     let buffer = image::RgbaImage::from_raw(width, height, rgba.to_vec())
         .ok_or_else(|| CoreError::Invalid("像素数据与尺寸不匹配".to_string()))?;
     process_image(image::DynamicImage::ImageRgba8(buffer), None, MaskOptions::default())
 }
 
+/// 返回收紧后的墨迹，以及它在（框选区域内的）坐标 —— 界面用它把精排画布摆回原图。
 fn process_image(
     image: image::DynamicImage,
     ink_box: Option<InkBounds>,
     options: MaskOptions,
-) -> Result<GrayImage, CoreError> {
+) -> Result<(GrayImage, (u32, u32)), CoreError> {
     let built = build_mask(&image, options)?;
 
     // 用户确认的边框只用来**排除**框外内容；框内仍然要收紧到墨迹本身，
     // 否则边框里多留的空白会被当成参考画布的一部分，对齐和评分都会偏。
-    let region = match ink_box {
-        Some(bounds) => bounds.crop(&built.mask)?,
-        None => built.mask,
+    let (region, offset) = match ink_box {
+        Some(bounds) => (bounds.crop(&built.mask)?, (bounds.x, bounds.y)),
+        None => (built.mask, (0, 0)),
     };
     let bounds =
         ink_bounds(&region).ok_or_else(|| CoreError::Invalid("图里没有找到文字".to_string()))?;
@@ -672,7 +710,13 @@ fn process_image(
             "文字区域太大，请裁成较短的一行后重试".to_string(),
         ));
     }
-    Ok(ink)
+    Ok((
+        ink,
+        (
+            offset.0.saturating_add(bounds.x),
+            offset.1.saturating_add(bounds.y),
+        ),
+    ))
 }
 
 /// 算出满尺寸掩膜和墨迹外接框。故意不裁剪 —— 预览要显示整块区域，
@@ -1218,7 +1262,7 @@ mod tests {
                 rgba.put_pixel(x, y, image::Rgba([255, 255, 255, 255]));
             }
         }
-        let ink = load_image_ink_rgba(30, 18, rgba.as_raw()).unwrap();
+        let (ink, _) = load_image_ink_rgba(30, 18, rgba.as_raw()).unwrap();
         assert_eq!(ink.dimensions(), (5, 10));
         assert!(load_image_ink_rgba(10001, 2, &[]).is_err());
         assert!(validate_text("a\nb").is_err());
@@ -1333,8 +1377,8 @@ mod tests {
         }
         let source = image::DynamicImage::ImageRgba8(image);
 
-        let both = process_image(source.clone(), None, MaskOptions::default()).unwrap();
-        let only_left = process_image(
+        let (both, _) = process_image(source.clone(), None, MaskOptions::default()).unwrap();
+        let (only_left, _) = process_image(
             source,
             Some(InkBounds {
                 x: 0,
@@ -1425,6 +1469,43 @@ mod tests {
         );
     }
 
+    /// 界面的投影比较依赖这条契约：报告里的墨迹原点 = 预览给出的外接框。
+    /// 两者一旦不一致，候选墨迹就会整体偏移。
+    #[test]
+    fn report_ink_origin_matches_preview_bounds() {
+        let path =
+            std::env::temp_dir().join(format!("fontnest-ink-origin-{}.png", std::process::id()));
+        let mut image = image::RgbaImage::from_pixel(100, 40, image::Rgba([255, 255, 255, 255]));
+        for x in 20..60 {
+            for y in 12..28 {
+                image.put_pixel(x, y, image::Rgba([0, 0, 0, 255]));
+            }
+        }
+        image.save(&path).unwrap();
+
+        let preview = ink_preview(&path, None, MaskOptions::default()).unwrap();
+        let report = recognize_region(
+            &path,
+            "A",
+            &[],
+            3,
+            false,
+            None,
+            MaskOptions::default(),
+            None,
+        )
+        .unwrap();
+        std::fs::remove_file(path).unwrap();
+
+        assert_eq!((report.ink_x, report.ink_y), (preview.bounds.x, preview.bounds.y));
+        assert_eq!(
+            (report.ink_width, report.ink_height),
+            (preview.bounds.width, preview.bounds.height)
+        );
+        // 没有候选字体，就没有可投影的掩膜
+        assert!(report.projection.is_none());
+    }
+
     #[test]
     fn base64_matches_known_vectors() {
         assert_eq!(base64(b""), "");
@@ -1450,7 +1531,7 @@ mod tests {
             width: 16,
             height: 14,
         };
-        let ink = process_image(region.crop(image.clone()).unwrap(), None, MaskOptions::default()).unwrap();
+        let (ink, _) = process_image(region.crop(image.clone()).unwrap(), None, MaskOptions::default()).unwrap();
         assert_eq!(ink.dimensions(), (1, 8));
         assert!(ImageRegion { width: 0, ..region }
             .crop(image.clone())
@@ -1466,7 +1547,7 @@ mod tests {
                 image.put_pixel(x, y, image::Luma([0]));
             }
         }
-        let ink = process_image(image::DynamicImage::ImageLuma8(image), None, MaskOptions::default()).unwrap();
+        let (ink, _) = process_image(image::DynamicImage::ImageLuma8(image), None, MaskOptions::default()).unwrap();
         assert_eq!(ink.dimensions(), (2963, 10));
         assert_eq!(
             ink.as_raw().iter().filter(|&&value| value == 255).count(),
@@ -1555,9 +1636,9 @@ mod tests {
         pairs.iter().copied().collect()
     }
 
-    /// 生产用的去重签名带调试掩膜；测试只关心候选本身，包一层。
+    /// 生产用的去重签名带候选墨迹；测试只关心候选本身，包一层。
     fn dedup(candidates: Vec<MatchCandidate>, map: &HashMap<&str, &str>) -> Vec<MatchCandidate> {
-        let mut scored: Vec<(MatchCandidate, Option<String>)> =
+        let mut scored: Vec<(MatchCandidate, Option<GrayImage>)> =
             candidates.into_iter().map(|item| (item, None)).collect();
         dedup_scored_by_family(&mut scored, map);
         scored.into_iter().map(|(item, _)| item).collect()

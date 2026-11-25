@@ -152,6 +152,9 @@ export interface RecognizeReport {
   refined: number
   inkWidth: number
   inkHeight: number
+  /** 墨迹外接框在框选区域里的左上角，用来把精排画布摆回原图 */
+  inkX: number
+  inkY: number
   /** 因不含所需字形被跳过 */
   skipped: number
   /** 读不懂 cmap（不支持的子表格式/表目录损坏）—— 与 skipped 分开，避免掩盖解析失败 */
@@ -160,16 +163,24 @@ export interface RecognizeReport {
   elapsedMs: number
   /** 调试视图。只有开了调试模式才带上 */
   debug?: DebugInk
+  /** 每个候选的拟合墨迹，供结果列表的「投影比较」用 */
+  projection?: CandidateInk
 }
 
-/** 查询与各候选的原生精排画布。 */
+/** 查询墨迹的原生精排画布。 */
 export interface DebugInk {
   width: number
   height: number
   /** 逐行排列的 hex 位图，每像素一位。 */
   query: string
+}
+
+/** 精排画布上每个候选的拟合墨迹。 */
+export interface CandidateInk {
+  width: number
+  height: number
   /** 与 candidates 一一对应；空串表示这个候选没保住掩膜 */
-  renderings: string[]
+  masks: string[]
 }
 
 /**

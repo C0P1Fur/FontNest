@@ -13,6 +13,7 @@ import type {
   MaskPolarity,
 } from '../lib/recognizeImage'
 import { InkConfirm } from './InkConfirm'
+import { CandidateCompare } from './CandidateCompare'
 import { useApp } from '../state/store'
 import { RecognizeRegion } from './RecognizeRegion'
 
@@ -100,6 +101,8 @@ export function RecognizePanel() {
   /** 用户调整后的墨迹边框（相对框选区域）。null 表示沿用检测到的外接框。 */
   const [inkBox, setInkBox] = useState<InkBounds | null>(null)
   const [inkBusy, setInkBusy] = useState(false)
+  /** 正在做投影比较的候选 fontId；null 表示没打开 */
+  const [comparing, setComparing] = useState<string | null>(null)
   /** 墨迹生成方式。 */
   const [method, setMethod] = useState<MaskMethod>('grayscale')
   /** 灰度法下前景是深还是浅；auto 由边框像素自动判断。 */
@@ -130,6 +133,7 @@ export function RecognizePanel() {
     // 换图/重新打开都要从"确认墨迹"重新开始，不能沿用上一张的掩膜
     setInk(null)
     setInkBox(null)
+    setComparing(null)
   }, [open, image, capture])
 
   useEffect(() => {
@@ -529,10 +533,11 @@ export function RecognizePanel() {
             <div className="ink-debug-list">
               {report.candidates.slice(0, 4).map((candidate, index) => {
                 const font = fonts.find((item) => item.id === candidate.fontId)
+                const mask = report.projection?.masks[index] ?? ''
                 return (
                   <figure key={candidate.fontId}>
                     <InkCanvas
-                      hex={debugInk.renderings[index] ?? ''}
+                      hex={mask}
                       width={debugInk.width}
                       height={debugInk.height}
                       label={`候选 ${index + 1} 处理后的墨迹`}
@@ -591,6 +596,16 @@ export function RecognizePanel() {
                         </span>
                         <b>{percent}</b>
                       </span>
+                      {/* 投影比较：把这个候选的拟合墨迹摆回原图上看对不对得上 */}
+                      {ink && report.projection?.masks[index] ? (
+                        <button
+                          type="button"
+                          className="dir-remove match-compare"
+                          onClick={() => setComparing(candidate.fontId)}
+                        >
+                          比较
+                        </button>
+                      ) : null}
                       <button
                         type="button"
                         className="dir-remove"
@@ -610,6 +625,38 @@ export function RecognizePanel() {
             )}
           </>
         ) : null}
+
+        {/*
+          投影比较浮层。精排画布比查询墨迹四周各多 padding，
+          所以画布左上角在区域里的坐标是 (inkX - padding, inkY - padding)。
+        */}
+        {comparing && ink && report?.projection
+          ? (() => {
+              const candidate = report.candidates.find((item) => item.fontId === comparing)
+              const index = report.candidates.findIndex((item) => item.fontId === comparing)
+              const mask = report.projection?.masks[index] ?? ''
+              if (!candidate || !mask) return null
+              const padding = Math.max(
+                0,
+                Math.round((report.projection!.width - report.inkWidth) / 2),
+              )
+              return (
+                <CandidateCompare
+                  base={ink.base}
+                  width={ink.width}
+                  height={ink.height}
+                  mask={mask}
+                  canvasWidth={report.projection!.width}
+                  canvasHeight={report.projection!.height}
+                  offsetX={report.inkX - padding}
+                  offsetY={report.inkY - padding}
+                  family={fonts.find((item) => item.id === candidate.fontId)?.family ?? candidate.fontId}
+                  score={candidate.score}
+                  onClose={() => setComparing(null)}
+                />
+              )
+            })()
+          : null}
       </div>
     </div>
   )

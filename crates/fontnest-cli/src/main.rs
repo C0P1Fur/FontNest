@@ -494,12 +494,18 @@ fn run_recognize(args: &[String]) -> ExitCode {
     if let Some(debug) = report.debug.as_ref() {
         println!("\n[调试图] 精排画布 {}×{} px，以下为终端缩略图（# 是有墨）：", debug.width, debug.height);
         print_mask(&debug.query, debug.width as usize, debug.height as usize);
+    }
 
-        for (index, rendering) in debug.renderings.iter().take(2).enumerate() {
-            let family = library.font(&report.candidates[index].font_id)
-                .map(|font| font.family.as_str()).unwrap_or("?");
+    if let Some(projection) = report.projection.as_ref() {
+        for (index, rendering) in projection.masks.iter().take(2).enumerate() {
+            let family = report
+                .candidates
+                .get(index)
+                .and_then(|candidate| library.font(&candidate.font_id))
+                .map(|font| font.family.as_str())
+                .unwrap_or("?");
             println!("\n[调试图] 候选 #{} · {family}：", index + 1);
-            print_mask(rendering, debug.width as usize, debug.height as usize);
+            print_mask(rendering, projection.width as usize, projection.height as usize);
         }
     }
 
