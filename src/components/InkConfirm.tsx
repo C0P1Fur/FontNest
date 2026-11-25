@@ -1,5 +1,5 @@
 import { useRef } from 'react'
-import type { InkBounds, InkPreview } from '../lib/recognizeImage'
+import type { InkBounds, InkPreview, MaskMethod } from '../lib/recognizeImage'
 
 /**
  * 墨迹确认：把识别出来的掩膜显示出来，并允许用户调整要参与匹配的边框。
@@ -23,6 +23,8 @@ type Gesture =
 interface Props {
   preview: InkPreview
   box: InkBounds | null
+  /** 用了哪种生成方式，决定头部那行说明怎么写 */
+  method: MaskMethod
   disabled?: boolean
   onChange: (box: InkBounds) => void
 }
@@ -31,12 +33,21 @@ const MIN_SIZE = 4
 
 const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max)
 
-export function InkConfirm({ preview, box, disabled, onChange }: Props) {
+export function InkConfirm({ preview, box, method, disabled, onChange }: Props) {
   const stageRef = useRef<HTMLDivElement>(null)
   const gesture = useRef<Gesture | null>(null)
 
   const { width, height } = preview
   const current = box ?? preview.bounds
+
+  // 颜色法没有"深浅"，说明文字要跟着换，否则会显示成"透明背景"
+  const source = method === 'color'
+    ? '按颜色区分'
+    : preview.polarity
+      ? preview.polarity === 'dark'
+        ? '深色字'
+        : '浅色字'
+      : '透明背景'
 
   function toRegion(event: React.PointerEvent): Point {
     const rect = stageRef.current?.getBoundingClientRect()
@@ -116,7 +127,7 @@ export function InkConfirm({ preview, box, disabled, onChange }: Props) {
       <div className="ink-confirm-head">
         <span>
           检测到的墨迹
-          <b>{preview.polarity ? (preview.polarity === 'dark' ? '深色字' : '浅色字') : '透明背景'}</b>
+          <b>{source}</b>
         </span>
         <span className="ink-confirm-size">
           {current.width} × {current.height}

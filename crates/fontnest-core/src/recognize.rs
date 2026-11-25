@@ -1329,6 +1329,43 @@ mod tests {
         assert_eq!(only_left.width(), 1, "给了边框就只留框内的那条");
     }
 
+    /// 深浅既可以自动判断，也可以由用户强制指定。
+    /// 自动判断靠边框像素，遇到"文字顶到边上"或"一段深字一段浅字"就会翻车。
+    #[test]
+    fn polarity_override_switches_which_pixels_count_as_ink() {
+        let mut image = image::RgbaImage::from_pixel(40, 20, image::Rgba([0, 0, 0, 255]));
+        for x in 10..30 {
+            for y in 6..14 {
+                image.put_pixel(x, y, image::Rgba([255, 255, 255, 255]));
+            }
+        }
+        let source = image::DynamicImage::ImageRgba8(image);
+
+        let auto = build_mask(&source, MaskOptions::default()).unwrap();
+        assert_eq!(auto.polarity, Some(MaskPolarity::Light), "暗底亮字应判成浅色字");
+        assert_eq!(
+            auto.bounds,
+            InkBounds {
+                x: 10,
+                y: 6,
+                width: 20,
+                height: 8
+            }
+        );
+
+        // 强行指定"深色字"：整块暗背景都成了墨
+        let forced = build_mask(
+            &source,
+            MaskOptions {
+                method: MaskMethod::Grayscale,
+                polarity: MaskPolarity::Dark,
+            },
+        )
+        .unwrap();
+        assert_eq!(forced.polarity, Some(MaskPolarity::Dark));
+        assert_eq!(forced.bounds.width, 40, "深色字模式下暗背景就是墨");
+    }
+
     /// 背景和字几乎同亮度、但颜色差别极大：灰度法分不开，颜色法能。
     #[test]
     fn color_method_separates_text_that_grayscale_cannot() {

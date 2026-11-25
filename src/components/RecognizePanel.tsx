@@ -4,7 +4,14 @@ import { ensureFace, faceFamily } from '../lib/fontFaces'
 import { api, isTauriRuntime } from '../lib/ipc'
 import { isMacOS } from '../lib/platform'
 import { recognizeImageExtensions, recognizeImageFormats } from '../lib/recognizeImage'
-import type { ImageRegion, InkBounds, InkPreview, MaskMethod, MaskOptions } from '../lib/recognizeImage'
+import type {
+  ImageRegion,
+  InkBounds,
+  InkPreview,
+  MaskMethod,
+  MaskOptions,
+  MaskPolarity,
+} from '../lib/recognizeImage'
 import { InkConfirm } from './InkConfirm'
 import { useApp } from '../state/store'
 import { RecognizeRegion } from './RecognizeRegion'
@@ -95,6 +102,8 @@ export function RecognizePanel() {
   const [inkBusy, setInkBusy] = useState(false)
   /** 墨迹生成方式。 */
   const [method, setMethod] = useState<MaskMethod>('grayscale')
+  /** 灰度法下前景是深还是浅；auto 由边框像素自动判断。 */
+  const [polarity, setPolarity] = useState<MaskPolarity>('auto')
   /** 调试模式：带回原生精排画布。 */
   const [debug, setDebug] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
@@ -259,19 +268,24 @@ export function RecognizePanel() {
     }
   }
 
-  const maskOptions: MaskOptions = { method, polarity: 'auto' }
+  const maskOptions: MaskOptions = { method, polarity }
 
   async function prepare() {
     await prepareWith(maskOptions)
   }
 
-  /** 换生成方式：已经出过墨迹就立刻按新方式重算，让用户直接看到差别。 */
-  function changeMethod(next: MaskMethod) {
-    setMethod(next)
+  /**
+   * 换生成方式或深浅：已经出过墨迹就立刻按新设置重算，
+   * 让用户直接看到两种方式结果的差别，而不是凭说明去猜。
+   */
+  function changeOptions(patch: Partial<MaskOptions>) {
+    const next = { ...maskOptions, ...patch }
+    if (patch.method) setMethod(patch.method)
+    if (patch.polarity) setPolarity(patch.polarity)
     setInk(null)
     setInkBox(null)
     setReport(null)
-    if (ink) void prepareWith({ ...maskOptions, method: next })
+    if (ink) void prepareWith(next)
   }
 
   return (
@@ -390,17 +404,37 @@ export function RecognizePanel() {
 
         {/* 墨迹怎么生成由用户决定：灰度压成一维亮度，颜色法保留三个分量 */}
         {image ? (
-          <label className="ink-method">
-            <span>墨迹方式</span>
-            <select
-              value={method}
-              disabled={busy || inkBusy}
-              onChange={(event) => changeMethod(event.target.value as MaskMethod)}
-            >
-              <option value="grayscale">灰度二值化</option>
-              <option value="color">RGB 相似颜色</option>
-            </select>
-          </label>
+          <div className="ink-options">
+            <label className="ink-method">
+              <span>墨迹方式</span>
+              <select
+                value={method}
+                disabled={busy || inkBusy}
+                onChange={(event) => changeOptions({ method: event.target.value as MaskMethod })}
+              >
+                <option value="grayscale">灰度二值化</option>
+                <option value="color">RGB 相似颜色</option>
+              </select>
+            </label>
+
+            {/* 深浅只对灰度法有意义：颜色法看的是"离背景色多远" */}
+            {method === 'grayscale' ? (
+              <label className="ink-method">
+                <span>前景字</span>
+                <select
+                  value={polarity}
+                  disabled={busy || inkBusy}
+                  onChange={(event) =>
+                    changeOptions({ polarity: event.target.value as MaskPolarity })
+                  }
+                >
+                  <option value="auto">自动识别</option>
+                  <option value="dark">深色字</option>
+                  <option value="light">浅色字</option>
+                </select>
+              </label>
+            ) : null}
+          </div>
         ) : null}
 
         {/*
@@ -411,6 +445,7 @@ export function RecognizePanel() {
           <InkConfirm
             preview={ink}
             box={inkBox}
+            method={method}
             disabled={busy}
             onChange={(next) => {
               setInkBox(next)

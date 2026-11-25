@@ -607,6 +607,12 @@ kbd {
   color: var(--muted);
 }
 
+.ink-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+}
+
 .ink-method select {
   padding: 3px 6px;
   border: 1px solid var(--line);
