@@ -7,17 +7,25 @@ use std::sync::Mutex;
 use fontnest_core::Library;
 use tauri::http::{Request, Response};
 use tauri::{Emitter, Manager};
-use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
-/// 全局热键。选 Control+Alt+F：三大平台都不与常见系统快捷键冲突，
-/// 且 Control 与 Alt 相邻，单手按得到。
+/// 全局热键。选 Control+Alt+Q：Control 与 Alt 相邻，单手按得到。
 ///
-/// macOS 上刻意**不换成 ⌘⌥F**：全局热键会从所有应用手里抢走这个组合，
-/// 而 ⌘⌥F 是 Xcode / VS Code / Safari 等的「查找替换」。这里只改显示写法。
+/// 早先是 Control+Alt+F —— 那个组合会被 QQ 截图抢走，注册直接失败，
+/// 用户截完图按快捷键没有任何反应。
+///
+/// 这个字符串**必须能被 tauri-plugin-global-shortcut 解析**，
+/// 所以只能用 ASCII 写法；⌃⌥Q 那种符号是 `HOTKEY_LABEL` 的事。
+pub const HOTKEY_ACCELERATOR: &str = "Ctrl+Alt+Q";
+
+/// 界面上显示的写法。macOS 惯例用符号，**只用于显示，绝不拿去解析**。
+///
+/// 也不换成 ⌘⌥Q：全局热键会从所有应用手里抢走这个组合，而 ⌘⌥Q 在很多
+/// App 里是「退出」。这里只改显示写法，实际键位仍是 Ctrl+Alt。
 #[cfg(not(target_os = "macos"))]
-pub const HOTKEY_ACCELERATOR: &str = "Ctrl+Alt+F";
+pub const HOTKEY_LABEL: &str = HOTKEY_ACCELERATOR;
 #[cfg(target_os = "macos")]
-pub const HOTKEY_ACCELERATOR: &str = "⌃⌥F";
+pub const HOTKEY_LABEL: &str = "⌃⌥Q";
 
 /// 预览图的最大宽度。够看清是不是抓对了，又不会把事件 payload 撑肥。
 const PREVIEW_WIDTH: u32 = 480;
@@ -49,7 +57,7 @@ pub fn run() {
      * 单实例锁（仅正式构建）。
      *
      * 全局热键是**进程独占的系统资源**：用户再双击一次图标，第二个实例
-     * register 同一个 Ctrl+Alt+F 必然失败，日志里就是那句
+     * register 同一个 Ctrl+Alt+Q 必然失败，日志里就是那句
      * "HotKey already registered"。第二份实例本身也没有意义 ——
      * 它只是又一个空窗口，却会跟第一个抢同一个热键。
      *
@@ -90,20 +98,29 @@ pub fn run() {
         .setup(|app| {
             // 注册放这里而不是插件 Builder 的 with_shortcut：只有这样才能
             // 拿到失败原因。热键被别的软件占用是常见情况，必须能落到 UI 上。
-            let ready = match app.handle().global_shortcut().register(Shortcut::new(
-                Some(Modifiers::CONTROL | Modifiers::ALT),
-                Code::KeyF,
-            )) {
-                Ok(()) => true,
+            //
+            // 键位从 HOTKEY_ACCELERATOR 解析，别在这里另写一份 ——
+            // 早先字符串写着 Ctrl+Alt+F、这里写死 Code::KeyF，两处一旦不同步，
+            // 界面显示的和实际生效的就会对不上。
+            let parsed = HOTKEY_ACCELERATOR.parse::<Shortcut>();
+            let ready = match parsed {
+                Ok(hotkey) => match app.handle().global_shortcut().register(hotkey) {
+                    Ok(()) => true,
+                    Err(error) => {
+                        // 最常见的原因是两个 FontNest 同时在跑（见上面的单实例锁），
+                        // 其次是别的软件已经占了这个组合。日志要把这两条说出来，
+                        // 否则用户只看到一句英文报错。
+                        eprintln!(
+                            "[hotkey] 注册 {HOTKEY_LABEL} 失败：{error}。\
+                             常见原因是已有另一个 FontNest 实例在运行，\
+                             或该组合被其它软件占用。"
+                        );
+                        false
+                    }
+                },
                 Err(error) => {
-                    // 最常见的原因是两个 FontNest 同时在跑（见上面的单实例锁），
-                    // 其次是别的软件已经占了这个组合。日志要把这两条说出来，
-                    // 否则用户只看到一句英文报错。
-                    eprintln!(
-                        "[hotkey] 注册 {HOTKEY_ACCELERATOR} 失败：{error}。\
-                         常见原因是已有另一个 FontNest 实例在运行，\
-                         或该组合被其它软件占用。"
-                    );
+                    // 常量写错了是编码期问题，不该静默变成"热键没反应"
+                    eprintln!("[hotkey] 快捷键写法无效 {HOTKEY_ACCELERATOR}：{error}");
                     false
                 }
             };
@@ -147,7 +164,7 @@ pub fn run() {
         ])
         // macOS 惯例：点红灯 / ⌘W 只是收起窗口，App 留在 Dock 里，⌘Q 才退出。
         // 对 FontNest 尤其重要：全局热键要靠进程活着，窗口一关就退出的话，
-        // 用户截完图按 ⌃⌥F 不会有任何反应。
+        // 用户截完图按 ⌃⌥Q 不会有任何反应。
         .on_window_event(|window, event| {
             #[cfg(target_os = "macos")]
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
@@ -298,4 +315,31 @@ fn serve_font(app: &tauri::AppHandle, request: &Request<Vec<u8>>) -> Response<Ve
         .header("Cache-Control", "no-store")
         .body(bytes)
         .unwrap_or_else(|_| not_found())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 这个常量写错的表现是"热键静默失效"—— 没有报错弹窗，只有一行日志。
+    /// 编译期抓不到，只能靠这条测试兜住。
+    #[test]
+    fn hotkey_accelerator_parses_to_control_alt_q() {
+        use tauri_plugin_global_shortcut::{Code, Modifiers};
+
+        let parsed = HOTKEY_ACCELERATOR
+            .parse::<Shortcut>()
+            .unwrap_or_else(|error| panic!("{HOTKEY_ACCELERATOR} 解析失败：{error}"));
+
+        // 光"能解析"不够：Ctrl+Alt+W 也能解析，但那是错的键
+        assert_eq!(parsed.key, Code::KeyQ);
+        assert!(parsed.mods.contains(Modifiers::CONTROL));
+        assert!(parsed.mods.contains(Modifiers::ALT));
+    }
+
+    /// 界面上显示的那份不能是空的，否则提示里会出现「按  直接打开」。
+    #[test]
+    fn hotkey_label_is_not_empty() {
+        assert!(!HOTKEY_LABEL.trim().is_empty());
+    }
 }

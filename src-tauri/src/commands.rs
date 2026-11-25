@@ -432,7 +432,7 @@ pub async fn recognize_fonts_from_clipboard(
             .map_err(|_| "剪贴板截图被占用".to_string())?;
         let frame = frame
             .as_ref()
-            .ok_or_else(|| format!("还没有抓到截图：先截图，再按 {}", crate::HOTKEY_ACCELERATOR))?;
+            .ok_or_else(|| format!("还没有抓到截图：先截图，再按 {}", crate::HOTKEY_LABEL))?;
 
         (
             frame.width,
@@ -466,7 +466,7 @@ pub struct AppStatus {
 #[tauri::command]
 pub fn app_status(state: State<'_, AppState>) -> AppStatus {
     AppStatus {
-        hotkey: crate::HOTKEY_ACCELERATOR.to_string(),
+        hotkey: crate::HOTKEY_LABEL.to_string(),
         hotkey_ready: state
             .hotkey_ready
             .load(std::sync::atomic::Ordering::Relaxed),

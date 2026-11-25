@@ -100,7 +100,7 @@ export function Tour() {
   const open = useApp((state) => state.tourOpen)
   const fonts = useApp((state) => state.fonts)
   // 用 || 而不是 ??：mock 环境下 appStatus.hotkey 是空字符串，?? 兜不住
-  const hotkey = useApp((state) => state.appStatus?.hotkey || 'Ctrl+Alt+F')
+  const hotkey = useApp((state) => state.appStatus?.hotkey || 'Ctrl+Alt+Q')
   const finishTour = useApp((state) => state.finishTour)
 
   const [steps, setSteps] = useState<StepDef[]>([])
