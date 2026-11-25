@@ -90,9 +90,51 @@ pub fn recognize(
     limit: usize,
     debug: bool,
 ) -> Result<RecognizeReport, CoreError> {
+    recognize_region(image_path, text, fonts, limit, debug, None)
+}
+
+/// Coordinates in the original image after its EXIF orientation is applied.
+#[derive(Debug, Clone, Copy, Deserialize)]
+pub struct ImageRegion {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl ImageRegion {
+    fn crop(self, image: image::DynamicImage) -> Result<image::DynamicImage, CoreError> {
+        if self.width == 0
+            || self.height == 0
+            || self.x.saturating_add(self.width) > image.width()
+            || self.y.saturating_add(self.height) > image.height()
+        {
+            return Err(CoreError::Invalid("框选区域超出图片范围".to_string()));
+        }
+        Ok(image.crop_imm(self.x, self.y, self.width, self.height))
+    }
+}
+
+pub fn recognize_region(
+    image_path: &Path,
+    text: &str,
+    fonts: &[Font],
+    limit: usize,
+    debug: bool,
+    region: Option<ImageRegion>,
+) -> Result<RecognizeReport, CoreError> {
     let started = Instant::now();
-    let query = load_image_ink(image_path)?;
+    let image = decode_image(image_path)?;
+    let image = match region {
+        Some(region) => region.crop(image)?,
+        None => image,
+    };
+    let query = process_image(image)?;
     recognize_ink(query, text, fonts, limit, started, debug)
+}
+
+pub fn image_preview_png(path: &Path) -> Result<Vec<u8>, CoreError> {
+    encode_preview(decode_image(path)?)
 }
 
 /// 与 [`recognize`] 相同，但图片来源是**内存里的裸像素**。
@@ -393,10 +435,6 @@ fn validate_dimensions(width: u32, height: u32) -> Result<(), CoreError> {
     Ok(())
 }
 
-fn load_image_ink(path: &Path) -> Result<GrayImage, CoreError> {
-    process_image(decode_image(path)?)
-}
-
 fn decode_image(path: &Path) -> Result<image::DynamicImage, CoreError> {
     let error = |detail: &dyn std::fmt::Display| {
         CoreError::Io(format!("打不开图片 {}：{detail}", path.display()))
@@ -519,8 +557,12 @@ pub fn preview_png(
         full
     };
 
+    encode_preview(preview)
+}
+
+fn encode_preview(image: image::DynamicImage) -> Result<Vec<u8>, CoreError> {
     let mut out = Vec::new();
-    preview
+    image
         .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
         .map_err(|error| CoreError::Io(format!("预览编码失败：{error}")))?;
 
@@ -849,6 +891,29 @@ mod tests {
         assert_eq!(image.dimensions(), (20, 10));
         assert_eq!(image[(4, 3)][0], 255);
         assert_eq!(image[(0, 0)][0], 0);
+    }
+
+    #[test]
+    fn image_region_excludes_ink_outside_selection() {
+        let mut source = GrayImage::from_pixel(60, 20, image::Luma([255]));
+        for x in [8, 50] {
+            for y in 7..15 {
+                source.put_pixel(x, y, image::Luma([0]));
+            }
+        }
+        let image = image::DynamicImage::ImageLuma8(source);
+        let region = ImageRegion {
+            x: 4,
+            y: 3,
+            width: 16,
+            height: 14,
+        };
+        let ink = process_image(region.crop(image.clone()).unwrap()).unwrap();
+        assert_eq!(ink.dimensions(), (1, 8));
+        assert!(ImageRegion { width: 0, ..region }
+            .crop(image.clone())
+            .is_err());
+        assert!(ImageRegion { x: 55, ..region }.crop(image).is_err());
     }
 
     #[test]

@@ -4,7 +4,9 @@ import { ensureFace, faceFamily } from '../lib/fontFaces'
 import { api, isTauriRuntime } from '../lib/ipc'
 import { isMacOS } from '../lib/platform'
 import { recognizeImageExtensions, recognizeImageFormats } from '../lib/recognizeImage'
+import type { ImageRegion } from '../lib/recognizeImage'
 import { useApp } from '../state/store'
+import { RecognizeRegion } from './RecognizeRegion'
 
 /** 以原生像素显示精排画布的二值墨迹。 */
 function InkCanvas({ hex, width, height, label }: { hex: string; width: number; height: number; label: string }) {
@@ -78,6 +80,7 @@ export function RecognizePanel() {
   const [ocrStatus, setOcrStatus] = useState<'loading' | 'filled' | 'empty' | 'failed' | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [report, setReport] = useState<RecognizeReport | null>(null)
+  const [region, setRegion] = useState<ImageRegion | null>(null)
   /** 调试模式：带回原生精排画布。 */
   const [debug, setDebug] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
@@ -94,6 +97,7 @@ export function RecognizePanel() {
 
   useEffect(() => {
     if (!open) setText('')
+    setRegion(null)
     setReport(null)
     setError(null)
   }, [open, image, capture])
@@ -178,7 +182,7 @@ export function RecognizePanel() {
     setReport(null)
     try {
       const result = image
-        ? await api.recognizeFonts(image.path, text, 8, debug)
+        ? await api.recognizeFonts(image.path, text, 8, debug, region)
         : await api.recognizeFontsFromClipboard(text, 8, debug)
       if (isCurrentSource()) setReport(result)
     } catch (cause) {
@@ -189,7 +193,7 @@ export function RecognizePanel() {
   }
 
   return (
-    <div className="overlay" onMouseDown={close}>
+    <div className={image ? 'overlay recognize-overlay' : 'overlay'} onMouseDown={close}>
       <div
         className="modal modal-wide"
         role="dialog"
@@ -261,6 +265,24 @@ export function RecognizePanel() {
           <p className="image-drop-hint">可拖入一张 {recognizeImageFormats} 图片到窗口{hasSource ? '以替换当前截图' : ''}。</p>
         ) : null}
 
+        {image ? (
+          <RecognizeRegion
+            image={image}
+            region={region}
+            disabled={busy}
+            onChange={(next) => {
+              if (next && !region) {
+                if (ocrStatus === 'filled' && editedImage.current !== image) setText('')
+                editedImage.current = image
+                setOcrStatus(null)
+              }
+              setRegion(next)
+              setReport(null)
+              setError(null)
+            }}
+          />
+        ) : null}
+
         {/* 快捷键无效时必须说出来。静默失联会让用户以为功能坏了。 */}
         {hotkeyReady ? (
           <p className="hotkey-hint">
@@ -295,8 +317,8 @@ export function RecognizePanel() {
             ref={inputRef}
             type="text"
             value={text}
-            placeholder="图里写的是什么？例如 Rag 8g"
-            aria-label="截图中的文字"
+            placeholder={region ? '输入框选区域内的文字' : '图里写的是什么？例如 Rag 8g'}
+            aria-label={region ? '框选区域内的文字' : '截图中的文字'}
             autoComplete="off"
             spellCheck={false}
             onChange={(event) => {
@@ -309,7 +331,7 @@ export function RecognizePanel() {
           </button>
         </form>
 
-        {image && ocrStatus ? (
+        {image && !region && ocrStatus ? (
           <p className="match-hint" role="status">
             {{
               loading: '正在读取截图文字…也可以直接输入。',

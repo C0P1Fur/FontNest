@@ -1,5 +1,12 @@
 import { isWindows } from './platform'
 
+export interface ImageRegion {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
 // The core enables PNG/JPEG. The Windows desktop build also enables BMP via arboard.
 export const recognizeImageExtensions = ['png', 'jpg', 'jpeg', ...(isWindows ? ['bmp'] : [])]
 export const recognizeImageFormats = isWindows ? 'PNG / JPEG / BMP' : 'PNG / JPEG'
