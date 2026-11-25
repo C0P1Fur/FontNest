@@ -75,11 +75,13 @@ export function RecognizePanel() {
 
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
+  const [ocrStatus, setOcrStatus] = useState<'loading' | 'filled' | 'empty' | 'failed' | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [report, setReport] = useState<RecognizeReport | null>(null)
   /** 调试模式：带回原生精排画布。 */
   const [debug, setDebug] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
+  const editedImage = useRef<typeof image>(null)
 
   // 结果里每个字体都要有可用的 @font-face，才能用它自己的字形展示名字
   useEffect(() => {
@@ -95,6 +97,38 @@ export function RecognizePanel() {
     setReport(null)
     setError(null)
   }, [open, image, capture])
+
+  useEffect(() => {
+    if (!open || !image?.fromDrop) {
+      setOcrStatus(null)
+      return
+    }
+    const controller = new AbortController()
+    const { signal } = controller
+    const canFill = () => !signal.aborted && useApp.getState().recognizeImage === image
+    setOcrStatus('loading')
+    void (async () => {
+      try {
+        const { readScreenshotText } = await import('../lib/ocr')
+        if (!canFill()) return
+        const bytes = await api.readOcrImage(image.path)
+        if (!canFill()) return
+        const suggestion = await readScreenshotText(bytes, signal)
+        if (!canFill()) return
+        if (editedImage.current === image) {
+          setOcrStatus(null)
+        } else if (suggestion) {
+          setText(suggestion)
+          setOcrStatus('filled')
+        } else {
+          setOcrStatus('empty')
+        }
+      } catch {
+        if (canFill()) setOcrStatus('failed')
+      }
+    })()
+    return () => controller.abort()
+  }, [open, image])
 
   // 焦点直接进输入框。热键流程下用户的手还在键盘上，
   // 任何一次"再点一下"都会把 200ms 的捷径变成 2 秒的往返。
@@ -131,6 +165,7 @@ export function RecognizePanel() {
 
   async function run() {
     if (!text.trim() || (!capture && !image) || busy) return
+    editedImage.current = image
 
     const isCurrentSource = () => {
       const state = useApp.getState()
@@ -264,12 +299,26 @@ export function RecognizePanel() {
             aria-label="截图中的文字"
             autoComplete="off"
             spellCheck={false}
-            onChange={(event) => setText(event.target.value)}
+            onChange={(event) => {
+              editedImage.current = useApp.getState().recognizeImage
+              setText(event.target.value)
+            }}
           />
           <button type="submit" disabled={busy || !hasSource || !text.trim()}>
             {busy ? '识别中…' : '开始识别'}
           </button>
         </form>
+
+        {image?.fromDrop && ocrStatus ? (
+          <p className="match-hint" role="status">
+            {{
+              loading: '正在读取截图文字…也可以直接输入。',
+              filled: '已填入 OCR 结果。核对并修正文字后，再开始识别字体。',
+              empty: '没有读到文字，可以手动输入。',
+              failed: 'OCR 未能读取截图，可以手动输入。',
+            }[ocrStatus]}
+          </p>
+        ) : null}
 
         {/*
           调试图使用原生精排画布，可以滚动查看完整像素。

@@ -394,6 +394,10 @@ fn validate_dimensions(width: u32, height: u32) -> Result<(), CoreError> {
 }
 
 fn load_image_ink(path: &Path) -> Result<GrayImage, CoreError> {
+    process_image(decode_image(path)?)
+}
+
+fn decode_image(path: &Path) -> Result<image::DynamicImage, CoreError> {
     let error = |detail: &dyn std::fmt::Display| {
         CoreError::Io(format!("打不开图片 {}：{detail}", path.display()))
     };
@@ -417,7 +421,39 @@ fn load_image_ink(path: &Path) -> Result<GrayImage, CoreError> {
     let orientation = decoder.orientation().map_err(|e| error(&e))?;
     let mut image = image::DynamicImage::from_decoder(decoder).map_err(|e| error(&e))?;
     image.apply_orientation(orientation);
-    process_image(image)
+    Ok(image)
+}
+
+/// Prepare the local OCR worker's input without changing the image used for font matching.
+pub fn ocr_image_png(path: &Path) -> Result<Vec<u8>, CoreError> {
+    const OCR_SIDE: u32 = 2048;
+    let image = decode_image(path)?;
+    let image = if image.width().max(image.height()) > OCR_SIDE {
+        image.thumbnail(OCR_SIDE, OCR_SIDE)
+    } else {
+        image
+    };
+    let alpha = image.to_luma_alpha8();
+    let (sum, opaque) = alpha
+        .pixels()
+        .filter(|p| p[1] >= 242)
+        .fold((0u64, 0), |(sum, count), p| {
+            (sum + u64::from(p[0]), count + 1)
+        });
+    let background = if opaque > 0 && sum / opaque > 127 {
+        0
+    } else {
+        255
+    };
+    let gray = GrayImage::from_fn(alpha.width(), alpha.height(), |x, y| {
+        let pixel = alpha.get_pixel(x, y);
+        let opacity = u16::from(pixel[1]);
+        image::Luma([((u16::from(pixel[0]) * opacity + background * (255 - opacity)) / 255) as u8])
+    });
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    gray.write_to(&mut bytes, image::ImageFormat::Png)
+        .map_err(|error| CoreError::Io(format!("准备 OCR 图片失败：{error}")))?;
+    Ok(bytes.into_inner())
 }
 
 fn load_image_ink_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<GrayImage, CoreError> {
@@ -792,6 +828,23 @@ mod tests {
         assert_eq!(ink.dimensions(), (5, 10));
         assert!(load_image_ink_rgba(10001, 2, &[]).is_err());
         assert!(validate_text("a\nb").is_err());
+    }
+
+    #[test]
+    fn ocr_input_flattens_light_letters_on_transparent_background() {
+        let path =
+            std::env::temp_dir().join(format!("fontnest-ocr-input-{}.png", std::process::id()));
+        let mut image = image::RgbaImage::new(20, 10);
+        image.put_pixel(4, 3, image::Rgba([255, 255, 255, 255]));
+        image.save(&path).unwrap();
+        let result = ocr_image_png(&path);
+        std::fs::remove_file(path).unwrap();
+        let image = image::load_from_memory(&result.unwrap())
+            .unwrap()
+            .to_luma8();
+        assert_eq!(image.dimensions(), (20, 10));
+        assert_eq!(image[(4, 3)][0], 255);
+        assert_eq!(image[(0, 0)][0], 0);
     }
 
     #[test]

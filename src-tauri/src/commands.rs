@@ -291,6 +291,17 @@ fn short_name(path: &str) -> String {
 
 /* ───────────── 字体识别 ───────────── */
 
+#[tauri::command]
+pub async fn read_ocr_image(image: String) -> Result<tauri::ipc::Response, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        fontnest_core::recognize::ocr_image_png(std::path::Path::new(&image))
+            .map(tauri::ipc::Response::new)
+            .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 /// 用已知文本在本地全部字体里做视觉比对。
 ///
 /// 几个必须注意的点：

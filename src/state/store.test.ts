@@ -30,7 +30,7 @@ describe('recognition image drop', () => {
   it('loads a dropped file and replaces the clipboard source', () => {
     useApp.getState().showCapture({ hasImage: true, width: 40, height: 20, preview: '' })
     useApp.getState().dropRecognizeImage(['C:/screenshots/query.JPG'])
-    expect(useApp.getState().recognizeImage?.path).toBe('C:/screenshots/query.JPG')
+    expect(useApp.getState().recognizeImage).toEqual({ path: 'C:/screenshots/query.JPG', fromDrop: true })
     expect(useApp.getState().capture).toBeNull()
     expect(useApp.getState().recognizeDropError).toBeNull()
   })
@@ -40,6 +40,7 @@ describe('recognition image drop', () => {
     actions.openRecognize()
     actions.selectRecognizeImage('/tmp/current.png')
     const current = useApp.getState().recognizeImage
+    expect(current?.fromDrop).toBe(false)
     actions.dropRecognizeImage(['/tmp/font.ttf'])
     expect(useApp.getState().recognizeDropError).toContain('图片文件')
     actions.dropRecognizeImage(['/tmp/a.png', '/tmp/b.png'])

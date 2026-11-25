@@ -335,6 +335,10 @@ async function importFontFiles(paths: string[]): Promise<ImportSummary> {
 
 /* ───────────── 字体识别 ───────────── */
 
+async function readOcrImage(image: string): Promise<ArrayBuffer> {
+  return invokeTauri<ArrayBuffer>('read_ocr_image', { image })
+}
+
 async function recognizeFonts(
   image: string,
   text: string,
@@ -429,6 +433,7 @@ export const api = {
   deleteCollection,
   setCollectionFonts,
   recognizeFonts,
+  readOcrImage,
   recognizeFontsFromClipboard,
   getAppStatus,
   onClipboardCapture,

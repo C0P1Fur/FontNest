@@ -133,6 +133,7 @@ pub fn run() {
             commands::delete_collection,
             commands::set_collection_fonts,
             commands::recognize_fonts,
+            commands::read_ocr_image,
             commands::recognize_fonts_from_clipboard,
             commands::get_ui_state,
             commands::save_ui_state,

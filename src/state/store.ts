@@ -78,7 +78,7 @@ export interface AppState {
   theme: Theme
   settingsOpen: boolean
   recognizeOpen: boolean
-  recognizeImage: { path: string } | null
+  recognizeImage: { path: string; fromDrop: boolean } | null
   recognizeDropError: string | null
   /** 可选字体库面板 */
   catalogOpen: boolean
@@ -181,7 +181,7 @@ export interface AppState {
   closeRecognize: () => void
   /** 热键抓到了图：直接带着它打开面板 */
   showCapture: (capture: ClipboardCapture) => void
-  selectRecognizeImage: (path: string) => void
+  selectRecognizeImage: (path: string, fromDrop?: boolean) => void
   dropRecognizeImage: (paths: string[]) => void
   clearRecognizeDropError: () => void
   /** 返回 null 表示成功，否则返回给用户看的错误文案 */
@@ -687,13 +687,13 @@ export const useApp = create<AppState>()((set, get) => ({
   openRecognize: () => set({ recognizeOpen: true, capture: null, recognizeImage: null, recognizeDropError: null }),
   closeRecognize: () => set({ recognizeOpen: false, capture: null, recognizeImage: null, recognizeDropError: null }),
   showCapture: (capture) => set({ recognizeOpen: true, capture, recognizeImage: null, recognizeDropError: null }),
-  selectRecognizeImage: (path) => {
-    if (get().recognizeOpen) set({ recognizeImage: { path }, capture: null, recognizeDropError: null })
+  selectRecognizeImage: (path, fromDrop = false) => {
+    if (get().recognizeOpen) set({ recognizeImage: { path, fromDrop }, capture: null, recognizeDropError: null })
   },
   dropRecognizeImage: (paths) => {
     if (!get().recognizeOpen || paths.length === 0) return
     if (isRecognizeImageDrop(paths)) {
-      get().selectRecognizeImage(paths[0])
+      get().selectRecognizeImage(paths[0], true)
     } else {
       set({ recognizeDropError: paths.length > 1 ? '一次只能拖入一张截图。' : `请拖入 ${recognizeImageFormats} 图片文件。` })
     }
