@@ -8,6 +8,7 @@ import type {
   RecognizeReport,
 } from '../types/font'
 import { mockFonts } from '../data/mockFonts'
+import type { ImageRegion } from './recognizeImage'
 
 /**
  * 前端与 Rust 之间唯一的接缝。
@@ -335,14 +336,19 @@ async function importFontFiles(paths: string[]): Promise<ImportSummary> {
 
 /* ───────────── 字体识别 ───────────── */
 
+function recognizeImagePreview(image: string): Promise<ArrayBuffer> {
+  return invokeTauri<ArrayBuffer>('recognize_image_preview', { image })
+}
+
 async function recognizeFonts(
   image: string,
   text: string,
   limit: number,
   debug = false,
+  region: ImageRegion | null = null,
 ): Promise<RecognizeReport> {
   if (isTauriRuntime) {
-    return invokeTauri<RecognizeReport>('recognize_fonts', { image, text, limit, debug })
+    return invokeTauri<RecognizeReport>('recognize_fonts', { image, text, limit, debug, region })
   }
   await delay(MOCK_LATENCY.install)
   return { candidates: [], considered: 0, eligible: 0, refined: 0, inkWidth: 0, inkHeight: 0, skipped: 0, unsupported: 0, failed: 0, elapsedMs: 0 }
@@ -428,6 +434,7 @@ export const api = {
   createCollection,
   deleteCollection,
   setCollectionFonts,
+  recognizeImagePreview,
   recognizeFonts,
   recognizeFontsFromClipboard,
   getAppStatus,

@@ -29,7 +29,8 @@ pub use library::{CoreError, Library};
 pub use model::{Axis, Category, Font, Format, ScanSummary, Source, UnsupportedExt};
 pub use paths::{data_dir, platform_dirs, FontDir};
 pub use recognize::{
-    preview_png, recognize, recognize_rgba, render_png, MatchCandidate, RecognizeReport,
+    image_preview_png, preview_png, recognize, recognize_region, recognize_rgba, render_png,
+    ImageRegion, MatchCandidate, RecognizeReport,
 };
 pub use scan::{scan_dirs, ScanResult};
 pub use ui::UiState;

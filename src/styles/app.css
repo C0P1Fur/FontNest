@@ -560,9 +560,17 @@ kbd {
 }
 
 /* ═══════════ 字体识别 ═══════════ */
-.modal-wide {
+.modal.modal-wide {
   width: 660px;
   max-width: 92vw;
+}
+
+.overlay.recognize-overlay {
+  align-items: start;
+}
+
+.recognize-overlay .modal {
+  overflow-anchor: none;
 }
 
 .pick-row {
@@ -584,6 +592,110 @@ kbd {
 
 .image-drop-hint {
   margin: 0 0 4px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.recognize-region {
+  margin: 10px 0 6px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.region-toolbar,
+.region-coordinates {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.region-toolbar strong {
+  margin-inline-end: auto;
+  font-size: 12px;
+  color: var(--ink);
+}
+
+.region-toolbar label,
+.region-coordinates label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.region-toolbar select,
+.region-coordinates input {
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 3px 4px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+}
+
+.region-coordinates,
+.region-hint {
+  min-height: 24px;
+}
+
+.region-coordinates input {
+  width: 60px;
+  font-variant-numeric: tabular-nums;
+}
+
+.region-viewport {
+  container-type: inline-size;
+  overflow: auto;
+  max-height: 36vh;
+  margin: 8px 0;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--bg);
+}
+
+.region-stage {
+  position: relative;
+  margin-inline: auto;
+  overflow: hidden;
+  cursor: crosshair;
+  touch-action: none;
+  user-select: none;
+}
+
+.region-stage img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.region-box {
+  position: absolute;
+  outline: 1px solid #fff;
+  outline-offset: -2px;
+  box-shadow: 0 0 0 1px #155fe0, 0 0 0 200vmax rgb(0 0 0 / 44%);
+  cursor: move;
+}
+
+.region-handle {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  border: 1px solid #155fe0;
+  border-radius: 2px;
+  background: #fff;
+}
+
+.region-handle-nw { top: 0; left: 0; cursor: nwse-resize; }
+.region-handle-ne { top: 0; right: 0; cursor: nesw-resize; }
+.region-handle-sw { bottom: 0; left: 0; cursor: nesw-resize; }
+.region-handle-se { bottom: 0; right: 0; cursor: nwse-resize; }
+
+.region-hint {
+  margin: 0;
   font-size: 11px;
   color: var(--muted);
 }

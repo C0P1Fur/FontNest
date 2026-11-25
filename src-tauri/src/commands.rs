@@ -1,6 +1,8 @@
 use tauri::State;
 
-use fontnest_core::{Collection, Font, ReconcileReport, RecognizeReport, ScanSummary, UiState};
+use fontnest_core::{
+    Collection, Font, ImageRegion, ReconcileReport, RecognizeReport, ScanSummary, UiState,
+};
 
 use crate::{AppState, ClipFrame};
 
@@ -291,6 +293,17 @@ fn short_name(path: &str) -> String {
 
 /* ───────────── 字体识别 ───────────── */
 
+#[tauri::command]
+pub async fn recognize_image_preview(image: String) -> Result<tauri::ipc::Response, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        fontnest_core::image_preview_png(std::path::Path::new(&image))
+            .map(tauri::ipc::Response::new)
+            .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 /// 用已知文本在本地全部字体里做视觉比对。
 ///
 /// 几个必须注意的点：
@@ -306,6 +319,7 @@ pub async fn recognize_fonts(
     limit: usize,
     // 调试模式：额外返回查询图与各候选的 48×48 掩膜，供前端并排展示
     debug: Option<bool>,
+    region: Option<ImageRegion>,
 ) -> Result<RecognizeReport, String> {
     let debug = debug.unwrap_or(false);
     let fonts = {
@@ -314,7 +328,14 @@ pub async fn recognize_fonts(
     };
 
     tauri::async_runtime::spawn_blocking(move || {
-        fontnest_core::recognize(std::path::Path::new(&image), &text, &fonts, limit, debug)
+        fontnest_core::recognize_region(
+            std::path::Path::new(&image),
+            &text,
+            &fonts,
+            limit,
+            debug,
+            region,
+        )
     })
     .await
     .map_err(|error| error.to_string())?

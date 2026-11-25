@@ -132,6 +132,7 @@ pub fn run() {
             commands::rename_collection,
             commands::delete_collection,
             commands::set_collection_fonts,
+            commands::recognize_image_preview,
             commands::recognize_fonts,
             commands::recognize_fonts_from_clipboard,
             commands::get_ui_state,
