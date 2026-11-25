@@ -426,6 +426,8 @@ fn decode_image(path: &Path) -> Result<image::DynamicImage, CoreError> {
 
 /// Prepare the local OCR worker's input without changing the image used for font matching.
 pub fn ocr_image_png(path: &Path) -> Result<Vec<u8>, CoreError> {
+    use image::Pixel;
+
     const OCR_SIDE: u32 = 2048;
     let image = decode_image(path)?;
     let image = if image.width().max(image.height()) > OCR_SIDE {
@@ -433,25 +435,27 @@ pub fn ocr_image_png(path: &Path) -> Result<Vec<u8>, CoreError> {
     } else {
         image
     };
-    let alpha = image.to_luma_alpha8();
-    let (sum, opaque) = alpha
+    let rgba = image.to_rgba8();
+    let (sum, opaque) = rgba
         .pixels()
-        .filter(|p| p[1] >= 242)
+        .filter(|p| p[3] >= 242)
         .fold((0u64, 0), |(sum, count), p| {
-            (sum + u64::from(p[0]), count + 1)
+            (sum + u64::from(p.to_luma()[0]), count + 1)
         });
     let background = if opaque > 0 && sum / opaque > 127 {
         0
     } else {
         255
     };
-    let gray = GrayImage::from_fn(alpha.width(), alpha.height(), |x, y| {
-        let pixel = alpha.get_pixel(x, y);
-        let opacity = u16::from(pixel[1]);
-        image::Luma([((u16::from(pixel[0]) * opacity + background * (255 - opacity)) / 255) as u8])
+    let rgb = image::RgbImage::from_fn(rgba.width(), rgba.height(), |x, y| {
+        let pixel = rgba.get_pixel(x, y);
+        let opacity = u16::from(pixel[3]);
+        image::Rgb([0, 1, 2].map(|channel| {
+            ((u16::from(pixel[channel]) * opacity + background * (255 - opacity)) / 255) as u8
+        }))
     });
     let mut bytes = std::io::Cursor::new(Vec::new());
-    gray.write_to(&mut bytes, image::ImageFormat::Png)
+    rgb.write_to(&mut bytes, image::ImageFormat::Png)
         .map_err(|error| CoreError::Io(format!("准备 OCR 图片失败：{error}")))?;
     Ok(bytes.into_inner())
 }

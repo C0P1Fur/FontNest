@@ -1,68 +1,48 @@
-import { createWorker, OEM, PSM } from 'tesseract.js'
-import type { Worker } from 'tesseract.js'
+import type { OcrRequest, OcrResponse } from './ocr-rec'
 
 let worker: Worker | undefined
 let queue = Promise.resolve()
 
-async function withTimeout<T>(operation: Promise<T>): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error('OCR 超时')), 30_000)
+function requestOcr(engine: Worker, png: ArrayBuffer): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => fail(new Error('OCR 超时')), 30_000)
+    function cleanup() {
+      clearTimeout(timer)
+      engine.onmessage = null
+      engine.onerror = null
+      engine.onmessageerror = null
+    }
+    function fail(error: unknown) {
+      cleanup()
+      reject(error)
+    }
+    engine.onmessage = ({ data }: MessageEvent<OcrResponse>) => {
+      cleanup()
+      if ('text' in data) resolve(data.text)
+      else reject(new Error(data.error))
+    }
+    engine.onerror = (event) => fail(new Error(event.message || 'OCR Worker 无法启动'))
+    engine.onmessageerror = () => fail(new Error('无法读取 OCR Worker 的结果'))
+
+    const request: OcrRequest = { png, assets: new URL('ocr/', document.baseURI).href }
+    try {
+      engine.postMessage(request, [png])
+    } catch (error) {
+      fail(error)
+    }
   })
-  try {
-    return await Promise.race([operation, timeout])
-  } finally {
-    clearTimeout(timer)
-  }
 }
 
-async function openWorker(): Promise<Worker> {
-  const assets = new URL('ocr/', document.baseURI).href
-  let rejectInitialization!: (reason: unknown) => void
-  const initializationError = new Promise<never>((_, reject) => {
-    rejectInitialization = reject
-  })
-  const creation = createWorker(['eng', 'chi_sim'], OEM.LSTM_ONLY, {
-    workerPath: assets + 'worker.min.js',
-    corePath: assets,
-    langPath: assets,
-    cacheMethod: 'none',
-    workerBlobURL: false,
-    errorHandler: rejectInitialization,
-  })
-  let engine: Worker | undefined
-  try {
-    engine = await withTimeout(Promise.race([creation, initializationError]))
-    await withTimeout(engine.setParameters({ tessedit_pageseg_mode: PSM.SINGLE_LINE }))
-    return engine
-  } catch (error) {
-    if (engine) await engine.terminate()
-    else void creation.then((late) => late.terminate(), () => {})
-    throw error
-  }
-}
-
-export function firstOcrLine(text: string): string {
-  const line = text.split(/\r\n|[\r\n\u2028\u2029]/)
-    .map((line) => line.replaceAll('\t', ' ').replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F]/g, '').trim())
-    .find(Boolean) ?? ''
-  // Tesseract inserts word separators within lines of Chinese text.
-  return line.replace(/(\p{Script=Han})[ \u3000]+(?=\p{Script=Han})/gu, '$1')
-}
-
-/** One worker processes one image at a time. Obsolete queued images are skipped. */
+/** One worker runs one model invocation at a time. Skip requests that are no longer current. */
 export function readScreenshotText(png: ArrayBuffer, signal: AbortSignal): Promise<string> {
   const job = queue.then(async () => {
     signal.throwIfAborted()
-    worker ??= await openWorker()
-    signal.throwIfAborted()
+    const engine = worker ??= new Worker(new URL('./ocr.worker.ts', import.meta.url), { type: 'module' })
     try {
-      const { data } = await withTimeout(worker.recognize(new Blob([png], { type: 'image/png' })))
-      return firstOcrLine(data.text)
+      return await requestOcr(engine, png)
     } catch (error) {
-      const failed = worker
       worker = undefined
-      await failed.terminate()
+      engine.terminate()
       throw error
     }
   })

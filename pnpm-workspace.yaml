@@ -10,5 +10,4 @@
 # 新增带 postinstall 的依赖时在这里追加 —— 这份清单本身就是审计记录。
 allowBuilds:
   esbuild: true
-  # OCR resources are bundled by Vite. Tesseract.js only uses postinstall for its funding notice.
-  tesseract.js: false
+  protobufjs: false

@@ -61,7 +61,9 @@ pnpm desktop
 
 文件和 CLI 共用 PNG/JPEG 作为可复现输入。Windows 桌面依赖还启用了 BMP 解码；WebP 先转 PNG。字体匹配采用输入框里的最终文字，大小写、标点和空格应按图中原样填写。
 
-选图和拖图共用本地 OCR，由 [Tesseract.js](https://github.com/naptha/tesseract.js) 在 Web Worker 中完成。构建时把英文和简体中文模型放入应用资源，OCR 运行时无需联网。图片经本地解码后通过 Tauri IPC 给 Worker，OCR 缩图只用于读字。截图仍以原始像素用于字体匹配。OCR 建议取第一行并去除汉字间的分词空格。用户仍可自行增删空格。OCR 在用户编辑、切换图片或关闭识别面板后的迟到结果会被忽略。剪贴板入口可直接输入。
+选图和拖图共用 [PaddleOCR PP-OCRv5 Mobile REC](https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_rec_onnx)。使用已经裁成一行的文字区域。REC 直接读这一行，截图裁剪由用户完成。模型、字符表和 ONNX Runtime Web WASM 均随应用打包，OCR 运行时无需联网。[资源来源与校验值](public/ocr/README.md)
+
+图片经本地解码和 Tauri IPC 交给 [OCR Worker](src/lib/ocr.worker.ts)。Worker 等比缩放到 48 px 高，按需补齐宽度，转换成 BGR 浮点张量，运行 WASM 并以 CTC 解码。OCR 预处理只用于读字，字体匹配继续使用原始像素。用户编辑、切换图片或关闭面板后，迟到的 OCR 结果会被忽略。剪贴板入口可直接输入。
 
 ## 3. 迁移后的代码链路
 
