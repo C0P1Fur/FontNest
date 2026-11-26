@@ -2222,6 +2222,15 @@ kbd {
   text-overflow: ellipsis;
   padding-right: 20px;
   padding-left: 2px;
+  /* 点名字是复制家族名，给一个能点到的迹象 */
+  cursor: pointer;
+}
+
+.card-name:hover {
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-decoration-color: var(--line-2);
+  text-underline-offset: 3px;
 }
 
 .card-sample {

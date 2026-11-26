@@ -1,8 +1,10 @@
 import { memo, useEffect } from 'react'
 import type { Font } from '../types/font'
 import type { GroupInfo } from './FontGrid'
+import { copyText } from '../lib/clipboard'
 import { faceFamily, ensureFace } from '../lib/fontFaces'
 import { spawnSparks } from '../lib/motion'
+import { useApp } from '../state/store'
 import { FolderMinusIcon, FolderPlusIcon, StarIcon } from './Icons'
 
 interface FontCardProps {
@@ -97,6 +99,19 @@ export const FontCard = memo(function FontCard({
     onToggleSelected(font.family.toLowerCase())
   }
 
+  /**
+   * 点名字 = 复制家族名。
+   *
+   * 只复制、不选中：要拿名字去 CSS / 设计稿里粘贴的人，并不想右侧面板
+   * 跟着跳一下。想选中点卡片其余部分即可。
+   */
+  async function copyFamilyName() {
+    const ok = await copyText(font.family)
+    useApp
+      .getState()
+      .showToast(ok ? `已复制 · ${font.family}` : '复制失败：可以手动选中名字复制')
+  }
+
   return (
     <li
       className={className}
@@ -166,7 +181,16 @@ export const FontCard = memo(function FontCard({
         <StarIcon filled={font.favorite} />
       </button>
 
-      <span className="card-name" style={face}>
+      <span
+        className="card-name"
+        style={face}
+        title="点击复制家族名"
+        onClick={(event) => {
+          // 拦下来：否则会顺带把卡片选中、右侧面板跳走
+          event.stopPropagation()
+          void copyFamilyName()
+        }}
+      >
         {font.family}
       </span>
 
