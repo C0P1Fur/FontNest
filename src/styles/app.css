@@ -665,6 +665,45 @@ kbd {
   font-size: 11px;
 }
 
+/* 颜色法的背景色：色块 + 「自动 / 恢复自动」 */
+.ink-color {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ink-color input[type='color'] {
+  width: 30px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--line-2);
+  border-radius: 5px;
+  background: none;
+  cursor: pointer;
+}
+
+.ink-color-auto {
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--muted);
+  font: inherit;
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.ink-color-auto:hover {
+  color: var(--ink);
+  border-color: var(--ink);
+}
+
+.ink-color-note {
+  font-size: 10.5px;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+
 .ink-confirm {
   margin: 10px 0 4px;
 }

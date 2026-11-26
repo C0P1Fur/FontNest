@@ -3,7 +3,7 @@ import type { RecognizeReport } from '../types/font'
 import { ensureFace, faceFamily } from '../lib/fontFaces'
 import { api, isTauriRuntime } from '../lib/ipc'
 import { isMacOS } from '../lib/platform'
-import { recognizeImageExtensions } from '../lib/recognizeImage'
+import { hexToRgb, recognizeImageExtensions, rgbToHex } from '../lib/recognizeImage'
 import type {
   ImageRegion,
   InkBounds,
@@ -62,6 +62,8 @@ export function RecognizePanel() {
   const [method, setMethod] = useState<MaskMethod>('grayscale')
   /** 灰度法下前景是深还是浅；auto 由边框像素自动判断。 */
   const [polarity, setPolarity] = useState<MaskPolarity>('auto')
+  /** 颜色法下单选的背景色（#rrggbb）；null 表示自动 */
+  const [color, setColor] = useState<string | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   /** 最近一次 OCR 填进去的文字，记着它属于哪张图。用来区分"OCR 结果"和"用户自己改的"。 */
   const ocrSuggestion = useRef<{ image: string; text: string } | null>(null)
@@ -200,7 +202,11 @@ export function RecognizePanel() {
     // 两个来源只在"取像素"这一步不同，之后的墨迹、边框、匹配完全共用一套逻辑
     const path = image?.path ?? null
     const fromClipboard = !path
-    const options: MaskOptions = { method, polarity }
+    const options: MaskOptions = {
+      method,
+      polarity,
+      color: color === null ? null : hexToRgb(color),
+    }
     let cancelled = false
     const isStale = () => {
       const state = useApp.getState()
@@ -235,7 +241,7 @@ export function RecognizePanel() {
       cancelled = true
       clearTimeout(timer)
     }
-  }, [open, image, capture, region, method, polarity])
+  }, [open, image, capture, region, method, polarity, color])
 
   const hasSource = Boolean(capture) || Boolean(image)
   const fileName = image?.path.split(/[\\/]/).pop() ?? ''
@@ -287,12 +293,18 @@ export function RecognizePanel() {
     }
   }
 
-  const maskOptions: MaskOptions = { method, polarity }
+  // 界面里颜色用 #rrggbb 字符串（<input type="color"> 直接吃），发给 Rust 时才转三元组
+  const maskOptions: MaskOptions = {
+    method,
+    polarity,
+    color: color === null ? null : hexToRgb(color),
+  }
 
-  /** 换生成方式或深浅：参数变了，上面的 effect 会自己重算。 */
-  function changeOptions(patch: Partial<MaskOptions>) {
+  /** 换生成方式、深浅或背景色：参数变了，上面的 effect 会自己重算。 */
+  function changeOptions(patch: Partial<{ method: MaskMethod; polarity: MaskPolarity; color: string | null }>) {
     if (patch.method) setMethod(patch.method)
     if (patch.polarity) setPolarity(patch.polarity)
+    if (patch.color !== undefined) setColor(patch.color)
     setReport(null)
   }
 
@@ -438,7 +450,38 @@ export function RecognizePanel() {
                   <option value="light">浅色字</option>
                 </select>
               </label>
-            ) : null}
+            ) : (
+              /*
+               * 颜色法比较的是"和背景色的差异"。自动估只适合背景铺满四周的截图；
+               * 字顶到边上、或者图里大半是别的颜色时，自动估会跑偏 ——
+               * 这里让用户直接指一个，默认仍是自动。
+               */
+              <label className="ink-method">
+                <span>背景色</span>
+                <span className="ink-color">
+                  <input
+                    type="color"
+                    aria-label="用于比较的背景色"
+                    value={color ?? (ink?.color ? rgbToHex(ink.color) : '#ffffff')}
+                    disabled={busy || inkBusy}
+                    onChange={(event) => changeOptions({ color: event.target.value })}
+                  />
+                  {color ? (
+                    <button
+                      type="button"
+                      className="ink-color-auto"
+                      onClick={() => changeOptions({ color: null })}
+                    >
+                      恢复自动
+                    </button>
+                  ) : (
+                    <span className="ink-color-note">
+                      自动{ink?.color ? ` ${rgbToHex(ink.color)}` : ''}
+                    </span>
+                  )}
+                </span>
+              </label>
+            )}
           </div>
         ) : null}
 

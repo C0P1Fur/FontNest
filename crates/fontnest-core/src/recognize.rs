@@ -120,6 +120,12 @@ pub enum MaskPolarity {
 pub struct MaskOptions {
     pub method: MaskMethod,
     pub polarity: MaskPolarity,
+    /// 颜色法里拿来比较的**背景色**。`None` = 按四边中位数自动估。
+    ///
+    /// 自动估只适合"背景铺满四周"的常规截图；一旦字顶到边上、或者图里
+    /// 大半是别的颜色，就只能让用户手动指一个。
+    #[serde(default)]
+    pub color: Option<[u8; 3]>,
 }
 
 /// 墨迹外接框。坐标相对当前掩膜区域（也就是框选区域）的左上角。
@@ -160,6 +166,8 @@ pub struct InkPreview {
     pub bounds: InkBounds,
     /// 实际采用的极性；`None` 表示这次不是按深浅区分的。
     pub polarity: Option<MaskPolarity>,
+    /// 颜色法里实际用的背景色（自动估时会带回来，界面显示成"自动：#rrggbb"）。
+    pub color: Option<[u8; 3]>,
 }
 
 /// 一块已经算好的掩膜：满尺寸、0/255，外加墨迹外接框。
@@ -167,6 +175,7 @@ struct InkMask {
     mask: GrayImage,
     bounds: InkBounds,
     polarity: Option<MaskPolarity>,
+    color: Option<[u8; 3]>,
 }
 
 /// 在本地字库中以已知文本匹配图片文件。
@@ -273,6 +282,7 @@ fn ink_preview_image(
         height,
         bounds: built.bounds,
         polarity: built.polarity,
+        color: built.color,
     })
 }
 
@@ -780,7 +790,7 @@ fn build_mask(image: &image::DynamicImage, options: MaskOptions) -> Result<InkMa
     let transparent = alpha.pixels().filter(|p| p[1] < 242).count();
 
     // 透明背景本身就给出了前景，不用再猜深浅
-    let (mask, resolved) = if transparent * 50 > luma.len()
+    let (mask, resolved, color) = if transparent * 50 > luma.len()
         && alpha.pixels().any(|p| p[1] <= 102)
         && alpha.pixels().any(|p| p[1] >= 242)
     {
@@ -788,10 +798,13 @@ fn build_mask(image: &image::DynamicImage, options: MaskOptions) -> Result<InkMa
         for (dst, pixel) in buffer.pixels_mut().zip(alpha.pixels()) {
             dst[0] = if pixel[1] > 102 { 255 } else { 0 };
         }
-        (buffer, None)
+        (buffer, None, None)
     } else if options.method == MaskMethod::Color {
-        // 颜色法只看"离背景色多远"，没有深浅之分，所以不给极性
-        (color_mask(image), None)
+        // 用户指定了背景色就直接用，否则按四边中位数估；两者都回报给界面
+        let background = options
+            .color
+            .unwrap_or_else(|| border_color(&image.to_rgb8()));
+        (color_mask(image, background), None, Some(background))
     } else {
         let (bits, resolved) = binarize_with(
             luma.as_raw(),
@@ -804,7 +817,7 @@ fn build_mask(image: &image::DynamicImage, options: MaskOptions) -> Result<InkMa
         for (dst, set) in buffer.pixels_mut().zip(bits) {
             dst[0] = set * 255;
         }
-        (buffer, Some(resolved))
+        (buffer, Some(resolved), None)
     };
 
     let bounds =
@@ -813,17 +826,18 @@ fn build_mask(image: &image::DynamicImage, options: MaskOptions) -> Result<InkMa
         mask,
         bounds,
         polarity: resolved,
+        color,
     })
 }
 
 /// RGB 相似颜色法：与背景色的距离超过阈值的像素算墨。
 ///
 /// 灰度的 Otsu 把颜色压成一维亮度，彩色字压在彩色底上会整片糊在一起；
-/// 这里保留三个分量，先估出背景色，再按"离背景多远"分离前景。
-fn color_mask(image: &image::DynamicImage) -> GrayImage {
+/// 这里保留三个分量，先定出背景色（用户指定，或按四边中位数自动估），
+/// 再按"离背景多远"分离前景。
+fn color_mask(image: &image::DynamicImage, background: [u8; 3]) -> GrayImage {
     let rgb = image.to_rgb8();
     let (width, height) = rgb.dimensions();
-    let background = border_color(&rgb);
 
     let mut distances = Vec::with_capacity((width * height) as usize);
     let mut max = 0f32;
@@ -1476,6 +1490,7 @@ mod tests {
             MaskOptions {
                 method: MaskMethod::Grayscale,
                 polarity: MaskPolarity::Dark,
+                color: None,
             },
         )
         .unwrap();
@@ -1499,6 +1514,7 @@ mod tests {
             MaskOptions {
                 method: MaskMethod::Color,
                 polarity: MaskPolarity::Auto,
+                color: None,
             },
         )
         .unwrap();
@@ -1614,6 +1630,65 @@ mod tests {
         // 墨迹在框选内的位置：x 20-15=5、y 12-10=2
         assert_eq!((report.ink_x, report.ink_y), (5, 2));
         assert_eq!((report.ink_width, report.ink_height), (40, 16));
+    }
+
+    /// 颜色法可以手动指定背景色：指对了和自动估一致，指错了掩膜立刻变样。
+    /// 界面就是靠这一点让用户"试到对为止"的。
+    #[test]
+    fn explicit_color_overrides_the_border_estimate() {
+        let mut image = image::RgbImage::from_pixel(60, 30, image::Rgb([255, 255, 255]));
+        for x in 20..40 {
+            for y in 10..20 {
+                image.put_pixel(x, y, image::Rgb([0, 0, 0]));
+            }
+        }
+        let source = image::DynamicImage::ImageRgb8(image);
+        let expected = InkBounds {
+            x: 20,
+            y: 10,
+            width: 20,
+            height: 10,
+        };
+
+        let auto = build_mask(
+            &source,
+            MaskOptions {
+                method: MaskMethod::Color,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(auto.color, Some([255, 255, 255]), "自动估到的是白底");
+        assert_eq!(auto.bounds, expected);
+
+        // 手动指成同样的白色 → 结果一模一样
+        let same = build_mask(
+            &source,
+            MaskOptions {
+                method: MaskMethod::Color,
+                color: Some([255, 255, 255]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(same.bounds, auto.bounds);
+        assert_eq!(same.mask.as_raw(), auto.mask.as_raw());
+
+        // 指成黑色（也就是把字当成背景）→ 白底整片变成墨
+        let wrong = build_mask(
+            &source,
+            MaskOptions {
+                method: MaskMethod::Color,
+                color: Some([0, 0, 0]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(wrong.color, Some([0, 0, 0]));
+        assert!(
+            wrong.bounds.width > expected.width,
+            "背景色指错时掩膜应当明显不同"
+        );
     }
 
     #[test]

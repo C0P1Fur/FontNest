@@ -16,9 +16,27 @@ export type MaskMethod = 'grayscale' | 'color'
 export interface MaskOptions {
   method: MaskMethod
   polarity: MaskPolarity
+  /** 颜色法的背景色；null = 按四边中位数自动估 */
+  color: [number, number, number] | null
 }
 
-export const defaultMaskOptions: MaskOptions = { method: 'grayscale', polarity: 'auto' }
+export const defaultMaskOptions: MaskOptions = {
+  method: 'grayscale',
+  polarity: 'auto',
+  color: null,
+}
+
+/** `#rrggbb` → 三元组。格式不对时返回 null（调用方按"自动"处理）。 */
+export function hexToRgb(hex: string): [number, number, number] | null {
+  const match = /^#?([0-9a-f]{6})$/i.exec(hex.trim())
+  if (!match) return null
+  const value = Number.parseInt(match[1], 16)
+  return [(value >> 16) & 0xff, (value >> 8) & 0xff, value & 0xff]
+}
+
+export function rgbToHex(rgb: [number, number, number]): string {
+  return `#${rgb.map((channel) => channel.toString(16).padStart(2, '0')).join('')}`
+}
 
 /** 墨迹外接框，坐标相对当前掩膜区域（框选区域）。 */
 export type InkBounds = ImageRegion
@@ -35,6 +53,8 @@ export interface InkPreview {
   bounds: InkBounds
   /** 实际采用的极性；null 表示这次不是按深浅区分的 */
   polarity: MaskPolarity | null
+  /** 颜色法里实际用的背景色（自动估时也带回来，界面显示成"自动 #rrggbb"） */
+  color: [number, number, number] | null
 }
 
 // The core enables PNG/JPEG. The Windows desktop build also enables BMP via arboard.
