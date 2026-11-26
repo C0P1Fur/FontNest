@@ -50,6 +50,29 @@ describe('applyQuery', () => {
     expect(byFoundry.every((font) => font.foundry.toLowerCase().includes('monotype'))).toBe(true)
   })
 
+  it('可以按文件名搜索（家族名与文件名不一致时也能找到）', () => {
+    const renamed: Font = {
+      ...mockFonts[0],
+      id: 'renamed',
+      family: 'Zhuan Ti',
+      fullName: 'Zhuan Ti',
+      psName: 'ZhuanTi-Regular',
+      filePath: 'C:\\Users\\me\\Downloads\\NotoSansSC-VF.ttf',
+    }
+    const fonts = [...mockFonts, renamed]
+
+    const byFile = applyQuery(fonts, query({ query: 'notosanssc-vf' }))
+    expect(byFile.map((font) => font.id)).toEqual(['renamed'])
+
+    // 带扩展名同样能命中
+    expect(applyQuery(fonts, query({ query: '.ttf' })).length).toBe(fonts.length)
+  })
+
+  it('搜索不把目录也算进去（否则搜 fonts 会命中整个 Windows 字体目录）', () => {
+    const result = applyQuery(mockFonts, query({ query: 'windows' }))
+    expect(result).toHaveLength(0)
+  })
+
   it('视图容器只返回符合条件的记录', () => {
     const enabled = applyQuery(mockFonts, query({ container: { kind: 'view', scope: 'enabled' } }))
     expect(enabled.every((font) => font.enabled)).toBe(true)

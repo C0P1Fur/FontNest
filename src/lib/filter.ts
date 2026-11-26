@@ -89,6 +89,17 @@ export function inContainer(
   return collection.fontIds.includes(font.id)
 }
 
+/**
+ * 取文件名（含扩展名）。
+ *
+ * 只取最后一段、不带上目录：否则搜 `fonts` 会把 C:\Windows\Fonts 下
+ * 全部几百个字体都命中，搜索就没法用了。
+ */
+function fileName(path: string): string {
+  const cut = Math.max(path.lastIndexOf('\\'), path.lastIndexOf('/'))
+  return cut === -1 ? path : path.slice(cut + 1)
+}
+
 export function applyQuery(fonts: Font[], query: FontQuery): Font[] {
   const needle = query.query.trim().toLowerCase()
   const categories = query.categories
@@ -105,6 +116,8 @@ export function applyQuery(fonts: Font[], query: FontQuery): Font[] {
       font.foundry,
       font.designer,
       CATEGORY_LABEL[font.category],
+      // 文件名：下载来的字体原名五花八门，认文件名比认家族名更快
+      fileName(font.filePath),
     ]
       .join(' ')
       .toLowerCase()

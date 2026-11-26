@@ -85,7 +85,7 @@ export function TopBar() {
           id="search-input"
           type="search"
           value={query}
-          placeholder="搜索字体、厂商、设计师…"
+          placeholder="搜索字体、厂商、设计师、文件名…"
           aria-label="搜索字体"
           autoComplete="off"
           spellCheck={false}
