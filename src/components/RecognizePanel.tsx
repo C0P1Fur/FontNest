@@ -13,6 +13,7 @@ import type {
   MaskPolarity,
 } from '../lib/recognizeImage'
 import { InkConfirm } from './InkConfirm'
+import { InkColorPicker } from './InkColorPicker'
 import { CandidateCompare } from './CandidateCompare'
 import { useApp } from '../state/store'
 import { RecognizeRegion } from './RecognizeRegion'
@@ -64,8 +65,8 @@ export function RecognizePanel() {
   const [polarity, setPolarity] = useState<MaskPolarity>('auto')
   /** 颜色法下单选的**文字颜色**（#rrggbb）；null 表示自动 */
   const [color, setColor] = useState<string | null>(null)
-  /** 吸色模式：下一次点图面取的是颜色 */
-  const [sampling, setSampling] = useState(false)
+  /** 吸色浮层是否打开 */
+  const [picking, setPicking] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
   /** 最近一次 OCR 填进去的文字，记着它属于哪张图。用来区分"OCR 结果"和"用户自己改的"。 */
   const ocrSuggestion = useRef<{ image: string; text: string } | null>(null)
@@ -469,12 +470,12 @@ export function RecognizePanel() {
                   />
                   <button
                     type="button"
-                    className={sampling ? 'ink-color-auto is-on' : 'ink-color-auto'}
+                    className="ink-color-auto"
                     disabled={busy || inkBusy || !ink}
-                    title={ink ? '在下面的图上点一下取色' : '等墨迹生成后可以吸色'}
-                    onClick={() => setSampling((value) => !value)}
+                    title={ink ? '打开取色浮层，在图上点选文字颜色' : '等墨迹生成后可以吸色'}
+                    onClick={() => setPicking(true)}
                   >
-                    {sampling ? '在图上点' : '吸取'}
+                    吸取
                   </button>
                   {color ? (
                     <button
@@ -504,16 +505,25 @@ export function RecognizePanel() {
             preview={ink}
             box={inkBox}
             method={method}
-            sampling={method === 'color' && sampling}
-            onSample={(rgb) => {
-              changeOptions({ color: rgbToHex(rgb) })
-              setSampling(false)
-            }}
             disabled={busy}
             onChange={(next) => {
               setInkBox(next)
               setReport(null)
             }}
+          />
+        ) : null}
+
+        {/* 吸色单独一层：不和"拖框调整范围"抢同一块图面的点击 */}
+        {picking && ink ? (
+          <InkColorPicker
+            png={ink.base}
+            width={ink.width}
+            height={ink.height}
+            onPick={(rgb) => {
+              changeOptions({ color: rgbToHex(rgb) })
+              setPicking(false)
+            }}
+            onClose={() => setPicking(false)}
           />
         ) : null}
 

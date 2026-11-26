@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 import type { InkBounds, InkPreview, MaskMethod } from '../lib/recognizeImage'
 
 /**
@@ -25,9 +25,6 @@ interface Props {
   box: InkBounds | null
   /** 用了哪种生成方式，决定头部那行说明怎么写 */
   method: MaskMethod
-  /** 吸色模式：点图面取的是颜色，不是拖框 */
-  sampling?: boolean
-  onSample?: (rgb: [number, number, number]) => void
   disabled?: boolean
   onChange: (box: InkBounds) => void
 }
@@ -36,23 +33,14 @@ const MIN_SIZE = 4
 
 const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max)
 
-export function InkConfirm({
-  preview, box, method, sampling, onSample, disabled, onChange,
-}: Props) {
+export function InkConfirm({ preview, box, method, disabled, onChange }: Props) {
   const stageRef = useRef<HTMLDivElement>(null)
   const gesture = useRef<Gesture | null>(null)
-  /** 原图解码缓存：吸色要读它的像素，每次点击都重新解码太浪费 */
-  const baseImage = useRef<HTMLImageElement | null>(null)
   /** 把墨迹半透明压回原图，肉眼确认"抽出来的墨"和"真实的字"对不对得上 */
   const [compare, setCompare] = useState(false)
 
   const { width, height } = preview
   const current = box ?? preview.bounds
-
-  // 换了区域就作废缓存，否则吸到的是上一张图的颜色
-  useEffect(() => {
-    baseImage.current = null
-  }, [preview.base])
 
   // 颜色法没有"深浅"，说明文字要跟着换，否则会显示成"透明背景"
   const source = method === 'color'
@@ -76,56 +64,12 @@ export function InkConfirm({
     if (disabled) return
     event.preventDefault()
     event.stopPropagation()
-    // 吸色模式下，点图面是取颜色，不拖框
-    if (sampling) {
-      void sample(event)
-      return
-    }
     const start = toRegion(event)
     if (kind === 'draw') {
       gesture.current = { kind, start }
     } else {
       gesture.current = { kind, start, before: current, ...(corner ? { corner } : {}) } as Gesture
     }
-  }
-
-  /** 从**原图**（不是掩膜）上读一个像素，作为文字颜色。 */
-  async function sample(event: React.PointerEvent) {
-    const stage = stageRef.current
-    if (!stage || !onSample) return
-
-    if (!baseImage.current) {
-      const image = new Image()
-      image.src = `data:image/png;base64,${preview.base}`
-      try {
-        await image.decode()
-      } catch {
-        return
-      }
-      baseImage.current = image
-    }
-    const image = baseImage.current
-    const canvas = document.createElement('canvas')
-    canvas.width = image.naturalWidth
-    canvas.height = image.naturalHeight
-    const context = canvas.getContext('2d')
-    if (!context) return
-    context.drawImage(image, 0, 0)
-
-    const rect = stage.getBoundingClientRect()
-    if (rect.width === 0 || rect.height === 0) return
-    const x = clamp(
-      Math.floor(((event.clientX - rect.left) / rect.width) * canvas.width),
-      0,
-      canvas.width - 1,
-    )
-    const y = clamp(
-      Math.floor(((event.clientY - rect.top) / rect.height) * canvas.height),
-      0,
-      canvas.height - 1,
-    )
-    const [r, g, b] = context.getImageData(x, y, 1, 1).data
-    onSample([r, g, b])
   }
 
   function update(event: React.PointerEvent) {
@@ -204,13 +148,7 @@ export function InkConfirm({
 
       <div
         ref={stageRef}
-        className={
-          disabled
-            ? 'ink-stage is-disabled'
-            : sampling
-              ? 'ink-stage is-sampling'
-              : 'ink-stage'
-        }
+        className={disabled ? 'ink-stage is-disabled' : 'ink-stage'}
         style={{ width: stageWidth, aspectRatio: `${width} / ${height}` }}
         onPointerDown={(event) => begin(event, 'draw')}
         onPointerMove={update}

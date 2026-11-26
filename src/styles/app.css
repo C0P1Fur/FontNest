@@ -717,6 +717,54 @@ kbd {
   font-variant-numeric: tabular-nums;
 }
 
+/* ───── 吸色浮层：把区域原图按 1:1 铺出来，点哪取哪 ───── */
+
+.pick-modal {
+  width: min(920px, 100%);
+  max-width: 920px;
+}
+
+.pick-hint {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 10px;
+  font-size: 11px;
+  line-height: 1.7;
+  color: var(--muted);
+}
+
+.pick-hover {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+.pick-hover i {
+  width: 14px;
+  height: 14px;
+  border: 1px solid var(--line-2);
+  border-radius: 3px;
+}
+
+/* 1:1 像素，装不下就滚 —— 缩放着看会点不准细笔画 */
+.pick-stage {
+  max-height: min(62vh, 560px);
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+}
+
+.pick-canvas {
+  display: block;
+  cursor: crosshair;
+  image-rendering: pixelated;
+}
+
 .ink-confirm {
   margin: 10px 0 4px;
 }
@@ -783,13 +831,6 @@ kbd {
   cursor: crosshair;
   touch-action: none;
   user-select: none;
-}
-
-/* 吸色模式：点哪取哪，光标也换成"取"的样子 */
-.ink-stage.is-sampling {
-  cursor: copy;
-  outline: 2px solid #e63946;
-  outline-offset: -2px;
 }
 
 .ink-stage.is-disabled {
