@@ -63,14 +63,11 @@ describe('applyQuery', () => {
 
     const byFile = applyQuery(fonts, query({ query: 'notosanssc-vf' }))
     expect(byFile.map((font) => font.id)).toEqual(['renamed'])
-
-    // 带扩展名同样能命中
-    expect(applyQuery(fonts, query({ query: '.ttf' })).length).toBe(fonts.length)
   })
 
-  it('搜索不把目录也算进去（否则搜 fonts 会命中整个 Windows 字体目录）', () => {
-    const result = applyQuery(mockFonts, query({ query: 'windows' }))
-    expect(result).toHaveLength(0)
+  it('目录和扩展名不参与搜索（否则搜 fonts / ttf 等于全选）', () => {
+    expect(applyQuery(mockFonts, query({ query: 'windows' }))).toHaveLength(0)
+    expect(applyQuery(mockFonts, query({ query: 'ttf' }))).toHaveLength(0)
   })
 
   it('视图容器只返回符合条件的记录', () => {

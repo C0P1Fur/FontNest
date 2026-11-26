@@ -90,14 +90,18 @@ export function inContainer(
 }
 
 /**
- * 取文件名（含扩展名）。
+ * 取文件名主干：去掉目录，也去掉扩展名。
  *
- * 只取最后一段、不带上目录：否则搜 `fonts` 会把 C:\Windows\Fonts 下
- * 全部几百个字体都命中，搜索就没法用了。
+ * 目录不能进搜索 —— 否则搜 `fonts` 会命中 C:\Windows\Fonts 下全部字体。
+ * 扩展名同理：库里每个文件都以 .ttf/.otf 结尾，搜 `ttf` 等于"全选"，
+ * 这种词只会稀释真正想找的东西。要按格式筛，那是筛选器该干的事。
  */
-function fileName(path: string): string {
+function fileStem(path: string): string {
   const cut = Math.max(path.lastIndexOf('\\'), path.lastIndexOf('/'))
-  return cut === -1 ? path : path.slice(cut + 1)
+  const name = cut === -1 ? path : path.slice(cut + 1)
+  const dot = name.lastIndexOf('.')
+  // dot > 0：别把 .fontconfig 这种点开头的整名当扩展名砍掉
+  return dot > 0 ? name.slice(0, dot) : name
 }
 
 export function applyQuery(fonts: Font[], query: FontQuery): Font[] {
@@ -116,8 +120,8 @@ export function applyQuery(fonts: Font[], query: FontQuery): Font[] {
       font.foundry,
       font.designer,
       CATEGORY_LABEL[font.category],
-      // 文件名：下载来的字体原名五花八门，认文件名比认家族名更快
-      fileName(font.filePath),
+      // 文件名主干：下载来的字体原名五花八门，认文件名比认家族名更快
+      fileStem(font.filePath),
     ]
       .join(' ')
       .toLowerCase()
