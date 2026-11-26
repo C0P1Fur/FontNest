@@ -2345,6 +2345,13 @@ kbd {
   border-radius: 6px;
   color: var(--faint);
   opacity: 0;
+  /*
+   * 必须显式压过卡片里的文字。
+   * 未安装卡片的字体名被 .card.is-off 调成 opacity: .42，而 opacity < 1
+   * 会创建层叠上下文 —— 它因此盖在绝对定位的按钮之上，把点击全吃掉，
+   * 表现就是"未安装的字体点不动收藏/分类夹"。
+   */
+  z-index: 2;
   transition: opacity var(--t-2) var(--e-out), color var(--t-2) var(--e-out),
     background var(--t-2) var(--e-out), transform var(--t-1) var(--e-out);
 }
@@ -2383,6 +2390,8 @@ kbd {
   border-radius: 6px;
   color: var(--faint);
   opacity: 0;
+  /* 同 .fav：未安装卡片的字体名自带层叠上下文，不压过它按钮就点不动 */
+  z-index: 2;
   transition:
     opacity var(--t-2) var(--e-out),
     color var(--t-2) var(--e-out),
