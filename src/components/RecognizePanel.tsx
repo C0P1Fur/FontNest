@@ -62,8 +62,10 @@ export function RecognizePanel() {
   const [method, setMethod] = useState<MaskMethod>('grayscale')
   /** 灰度法下前景是深还是浅；auto 由边框像素自动判断。 */
   const [polarity, setPolarity] = useState<MaskPolarity>('auto')
-  /** 颜色法下单选的背景色（#rrggbb）；null 表示自动 */
+  /** 颜色法下单选的**文字颜色**（#rrggbb）；null 表示自动 */
   const [color, setColor] = useState<string | null>(null)
+  /** 吸色模式：下一次点图面取的是颜色 */
+  const [sampling, setSampling] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
   /** 最近一次 OCR 填进去的文字，记着它属于哪张图。用来区分"OCR 结果"和"用户自己改的"。 */
   const ocrSuggestion = useRef<{ image: string; text: string } | null>(null)
@@ -452,31 +454,39 @@ export function RecognizePanel() {
               </label>
             ) : (
               /*
-               * 颜色法比较的是"和背景色的差异"。自动估只适合背景铺满四周的截图；
-               * 字顶到边上、或者图里大半是别的颜色时，自动估会跑偏 ——
-               * 这里让用户直接指一个，默认仍是自动。
+               * 颜色法比较的是"和某个颜色的差异"。自动模式拿四边中位数当背景，
+               * 只适合背景铺满四周的截图 —— 字顶到边上、或图里大半是别的颜色就会跑偏。
+               * 所以给一个"指哪块是字"的入口：选文字颜色后，接近它的像素才算墨。
                */
               <label className="ink-method">
-                <span>背景色</span>
+                <span>文字颜色</span>
                 <span className="ink-color">
-                  <input
-                    type="color"
-                    aria-label="用于比较的背景色"
-                    value={color ?? (ink?.color ? rgbToHex(ink.color) : '#ffffff')}
-                    disabled={busy || inkBusy}
-                    onChange={(event) => changeOptions({ color: event.target.value })}
+                  <span
+                    className={color ? 'ink-swatch' : 'ink-swatch is-auto'}
+                    style={color ? { background: color } : undefined}
+                    title={color ?? '自动（按背景区分）'}
+                    aria-hidden="true"
                   />
+                  <button
+                    type="button"
+                    className={sampling ? 'ink-color-auto is-on' : 'ink-color-auto'}
+                    disabled={busy || inkBusy || !ink}
+                    title={ink ? '在下面的图上点一下取色' : '等墨迹生成后可以吸色'}
+                    onClick={() => setSampling((value) => !value)}
+                  >
+                    {sampling ? '在图上点' : '吸取'}
+                  </button>
                   {color ? (
                     <button
                       type="button"
                       className="ink-color-auto"
                       onClick={() => changeOptions({ color: null })}
                     >
-                      恢复自动
+                      自动
                     </button>
                   ) : (
                     <span className="ink-color-note">
-                      自动{ink?.color ? ` ${rgbToHex(ink.color)}` : ''}
+                      自动{ink?.background ? `（背景 ${rgbToHex(ink.background)}）` : ''}
                     </span>
                   )}
                 </span>
@@ -494,6 +504,11 @@ export function RecognizePanel() {
             preview={ink}
             box={inkBox}
             method={method}
+            sampling={method === 'color' && sampling}
+            onSample={(rgb) => {
+              changeOptions({ color: rgbToHex(rgb) })
+              setSampling(false)
+            }}
             disabled={busy}
             onChange={(next) => {
               setInkBox(next)

@@ -665,21 +665,24 @@ kbd {
   font-size: 11px;
 }
 
-/* 颜色法的背景色：色块 + 「自动 / 恢复自动」 */
+/* 颜色法的文字颜色：色块 + 「吸取 / 自动」 */
 .ink-color {
   display: inline-flex;
   align-items: center;
   gap: 6px;
 }
 
-.ink-color input[type='color'] {
-  width: 30px;
+.ink-swatch {
+  width: 22px;
   height: 22px;
-  padding: 0;
   border: 1px solid var(--line-2);
   border-radius: 5px;
-  background: none;
-  cursor: pointer;
+  background: var(--bg);
+}
+
+/* 自动模式没有具体颜色，用棋盘格表示"未指定" */
+.ink-swatch.is-auto {
+  background: repeating-conic-gradient(#e8e8ee 0% 25%, #fff 0% 50%) 50% / 8px 8px;
 }
 
 .ink-color-auto {
@@ -693,9 +696,19 @@ kbd {
   cursor: pointer;
 }
 
-.ink-color-auto:hover {
+.ink-color-auto:hover:not(:disabled) {
   color: var(--ink);
   border-color: var(--ink);
+}
+
+.ink-color-auto.is-on {
+  border-color: #e63946;
+  color: #e63946;
+}
+
+.ink-color-auto:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 
 .ink-color-note {
@@ -770,6 +783,13 @@ kbd {
   cursor: crosshair;
   touch-action: none;
   user-select: none;
+}
+
+/* 吸色模式：点哪取哪，光标也换成"取"的样子 */
+.ink-stage.is-sampling {
+  cursor: copy;
+  outline: 2px solid #e63946;
+  outline-offset: -2px;
 }
 
 .ink-stage.is-disabled {

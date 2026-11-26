@@ -166,8 +166,8 @@ pub struct InkPreview {
     pub bounds: InkBounds,
     /// 实际采用的极性；`None` 表示这次不是按深浅区分的。
     pub polarity: Option<MaskPolarity>,
-    /// 颜色法里实际用的背景色（自动估时会带回来，界面显示成"自动：#rrggbb"）。
-    pub color: Option<[u8; 3]>,
+    /// 颜色法在**自动**模式下估到的背景色；手动指定文字颜色时为 None。
+    pub background: Option<[u8; 3]>,
 }
 
 /// 一块已经算好的掩膜：满尺寸、0/255，外加墨迹外接框。
@@ -175,7 +175,7 @@ struct InkMask {
     mask: GrayImage,
     bounds: InkBounds,
     polarity: Option<MaskPolarity>,
-    color: Option<[u8; 3]>,
+    background: Option<[u8; 3]>,
 }
 
 /// 在本地字库中以已知文本匹配图片文件。
@@ -282,7 +282,7 @@ fn ink_preview_image(
         height,
         bounds: built.bounds,
         polarity: built.polarity,
-        color: built.color,
+        background: built.background,
     })
 }
 
@@ -790,7 +790,7 @@ fn build_mask(image: &image::DynamicImage, options: MaskOptions) -> Result<InkMa
     let transparent = alpha.pixels().filter(|p| p[1] < 242).count();
 
     // 透明背景本身就给出了前景，不用再猜深浅
-    let (mask, resolved, color) = if transparent * 50 > luma.len()
+    let (mask, resolved, background) = if transparent * 50 > luma.len()
         && alpha.pixels().any(|p| p[1] <= 102)
         && alpha.pixels().any(|p| p[1] >= 242)
     {
@@ -800,11 +800,15 @@ fn build_mask(image: &image::DynamicImage, options: MaskOptions) -> Result<InkMa
         }
         (buffer, None, None)
     } else if options.method == MaskMethod::Color {
-        // 用户指定了背景色就直接用，否则按四边中位数估；两者都回报给界面
-        let background = options
-            .color
-            .unwrap_or_else(|| border_color(&image.to_rgb8()));
-        (color_mask(image, background), None, Some(background))
+        match options.color {
+            // 用户给的是**文字颜色**：接近这个颜色的才算墨
+            Some(ink) => (ink_color_mask(image, ink), None, None),
+            // 没给就按四边中位数估背景色，离背景远的算墨；把估到的色回报给界面
+            None => {
+                let background = border_color(&image.to_rgb8());
+                (color_mask(image, background), None, Some(background))
+            }
+        }
     } else {
         let (bits, resolved) = binarize_with(
             luma.as_raw(),
@@ -826,44 +830,65 @@ fn build_mask(image: &image::DynamicImage, options: MaskOptions) -> Result<InkMa
         mask,
         bounds,
         polarity: resolved,
-        color,
+        background,
     })
 }
 
 /// RGB 相似颜色法：与背景色的距离超过阈值的像素算墨。
 ///
 /// 灰度的 Otsu 把颜色压成一维亮度，彩色字压在彩色底上会整片糊在一起；
-/// 这里保留三个分量，先定出背景色（用户指定，或按四边中位数自动估），
-/// 再按"离背景多远"分离前景。
+/// 这里保留三个分量，再按"离目标色多远"分离前景。
 fn color_mask(image: &image::DynamicImage, background: [u8; 3]) -> GrayImage {
     let rgb = image.to_rgb8();
     let (width, height) = rgb.dimensions();
-
-    let mut distances = Vec::with_capacity((width * height) as usize);
-    let mut max = 0f32;
-    for pixel in rgb.pixels() {
-        let dr = f32::from(pixel[0]) - f32::from(background[0]);
-        let dg = f32::from(pixel[1]) - f32::from(background[1]);
-        let db = f32::from(pixel[2]) - f32::from(background[2]);
-        let distance = (dr * dr + dg * dg + db * db).sqrt();
-        max = max.max(distance);
-        distances.push(distance);
-    }
-
-    // 归一化到 0..255 就能直接复用 Otsu 找阈值
-    let scale = if max > 0.0 { 255.0 / max } else { 0.0 };
-    let normalized: Vec<u8> = distances
-        .iter()
-        .map(|distance| (distance * scale).round().clamp(0.0, 255.0) as u8)
-        .collect();
+    let normalized = distance_map(&rgb, background);
     let threshold = otsu(&normalized);
 
+    // 目标是**背景色**：离它越远越像墨
     let mut gray = GrayImage::new(width, height);
     for (x, y, pixel) in gray.enumerate_pixels_mut() {
         let index = (y * width + x) as usize;
         pixel[0] = if normalized[index] > threshold { 255 } else { 0 };
     }
     gray
+}
+
+/// 用户直接指定**文字颜色**时的掩膜：离这个颜色越近越像墨。
+///
+/// 和 [`color_mask`] 用的是同一张距离图，只是取近的那一侧 ——
+/// 语义上一个指"背景别的东西都是字"，一个指"这个颜色的才是字"。
+fn ink_color_mask(image: &image::DynamicImage, ink: [u8; 3]) -> GrayImage {
+    let rgb = image.to_rgb8();
+    let (width, height) = rgb.dimensions();
+    let normalized = distance_map(&rgb, ink);
+    let threshold = otsu(&normalized);
+
+    let mut gray = GrayImage::new(width, height);
+    for (x, y, pixel) in gray.enumerate_pixels_mut() {
+        let index = (y * width + x) as usize;
+        pixel[0] = if normalized[index] <= threshold { 255 } else { 0 };
+    }
+    gray
+}
+
+/// 每个像素到目标色的 RGB 距离，归一化到 0..255（方便直接复用 Otsu）。
+fn distance_map(rgb: &image::RgbImage, target: [u8; 3]) -> Vec<u8> {
+    let mut distances = Vec::with_capacity(rgb.pixels().len());
+    let mut max = 0f32;
+    for pixel in rgb.pixels() {
+        let dr = f32::from(pixel[0]) - f32::from(target[0]);
+        let dg = f32::from(pixel[1]) - f32::from(target[1]);
+        let db = f32::from(pixel[2]) - f32::from(target[2]);
+        let distance = (dr * dr + dg * dg + db * db).sqrt();
+        max = max.max(distance);
+        distances.push(distance);
+    }
+
+    let scale = if max > 0.0 { 255.0 / max } else { 0.0 };
+    distances
+        .into_iter()
+        .map(|distance| (distance * scale).round().clamp(0.0, 255.0) as u8)
+        .collect()
 }
 
 /// 用四条边的**中位数**估计背景色。
@@ -1632,24 +1657,24 @@ mod tests {
         assert_eq!((report.ink_width, report.ink_height), (40, 16));
     }
 
-    /// 颜色法可以手动指定背景色：指对了和自动估一致，指错了掩膜立刻变样。
-    /// 界面就是靠这一点让用户"试到对为止"的。
+    /// 颜色法手动指定的是**文字颜色**：白底上同时有红字和蓝字时，
+    /// 自动模式会把两块都当墨，指定红就只能选出红的那块。
     #[test]
-    fn explicit_color_overrides_the_border_estimate() {
+    fn explicit_ink_color_selects_only_that_color() {
         let mut image = image::RgbImage::from_pixel(60, 30, image::Rgb([255, 255, 255]));
-        for x in 20..40 {
+        for x in 10..20 {
             for y in 10..20 {
-                image.put_pixel(x, y, image::Rgb([0, 0, 0]));
+                image.put_pixel(x, y, image::Rgb([255, 0, 0])); // 红字
+            }
+        }
+        for x in 30..40 {
+            for y in 10..20 {
+                image.put_pixel(x, y, image::Rgb([0, 0, 255])); // 蓝字
             }
         }
         let source = image::DynamicImage::ImageRgb8(image);
-        let expected = InkBounds {
-            x: 20,
-            y: 10,
-            width: 20,
-            height: 10,
-        };
 
+        // 自动：背景是白，两块都不是白 → 一起选中
         let auto = build_mask(
             &source,
             MaskOptions {
@@ -1658,37 +1683,43 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(auto.color, Some([255, 255, 255]), "自动估到的是白底");
-        assert_eq!(auto.bounds, expected);
+        assert_eq!(auto.background, Some([255, 255, 255]));
+        assert_eq!(auto.bounds.x, 10);
+        assert_eq!(auto.bounds.width, 30, "自动模式把红蓝两块都算作墨");
 
-        // 手动指成同样的白色 → 结果一模一样
-        let same = build_mask(
+        // 指定红的文字色 → 只剩红块
+        let red = build_mask(
             &source,
             MaskOptions {
                 method: MaskMethod::Color,
-                color: Some([255, 255, 255]),
+                color: Some([255, 0, 0]),
                 ..Default::default()
             },
         )
         .unwrap();
-        assert_eq!(same.bounds, auto.bounds);
-        assert_eq!(same.mask.as_raw(), auto.mask.as_raw());
-
-        // 指成黑色（也就是把字当成背景）→ 白底整片变成墨
-        let wrong = build_mask(
-            &source,
-            MaskOptions {
-                method: MaskMethod::Color,
-                color: Some([0, 0, 0]),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        assert_eq!(wrong.color, Some([0, 0, 0]));
-        assert!(
-            wrong.bounds.width > expected.width,
-            "背景色指错时掩膜应当明显不同"
+        assert_eq!(red.background, None, "手动指定时不再回报背景色");
+        assert_eq!(
+            red.bounds,
+            InkBounds {
+                x: 10,
+                y: 10,
+                width: 10,
+                height: 10
+            }
         );
+
+        // 指定蓝的 → 只剩蓝块
+        let blue = build_mask(
+            &source,
+            MaskOptions {
+                method: MaskMethod::Color,
+                color: Some([0, 0, 255]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(blue.bounds.x, 30);
+        assert_eq!(blue.bounds.width, 10);
     }
 
     #[test]

@@ -16,7 +16,7 @@ export type MaskMethod = 'grayscale' | 'color'
 export interface MaskOptions {
   method: MaskMethod
   polarity: MaskPolarity
-  /** 颜色法的背景色；null = 按四边中位数自动估 */
+  /** 颜色法里用户指定的**文字颜色**；null = 自动（按四边中位数估背景） */
   color: [number, number, number] | null
 }
 
@@ -53,8 +53,8 @@ export interface InkPreview {
   bounds: InkBounds
   /** 实际采用的极性；null 表示这次不是按深浅区分的 */
   polarity: MaskPolarity | null
-  /** 颜色法里实际用的背景色（自动估时也带回来，界面显示成"自动 #rrggbb"） */
-  color: [number, number, number] | null
+  /** 颜色法在自动模式下估到的背景色；手动指定文字颜色时为 null */
+  background: [number, number, number] | null
 }
 
 // The core enables PNG/JPEG. The Windows desktop build also enables BMP via arboard.
