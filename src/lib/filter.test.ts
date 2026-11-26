@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Collection, Font, FontQuery } from '../types/font'
-import { applyQuery, countLibrary, fontStack, inContainer, sameContainer } from './filter'
+import { applyQuery, countFamilies, countLibrary, fontStack, inContainer, sameContainer } from './filter'
 import { mockFonts } from '../data/mockFonts'
 
 /**
@@ -128,6 +128,54 @@ describe('countLibrary', () => {
     const counts = countLibrary([])
     expect(counts.all).toBe(0)
     expect(counts.enabled).toBe(0)
+  })
+})
+
+describe('计数以字体族为单位', () => {
+  const face = (family: string, enabled: boolean, extra: Partial<Font> = {}): Font => ({
+    ...mockFonts[0],
+    id: `${family}-${enabled}-${Math.random()}`,
+    family,
+    enabled,
+    ...extra,
+  })
+
+  it('同族多个字重只算一款', () => {
+    const fonts = [face('Inter', true), face('Inter', true), face('Inter', true), face('Georgia', true)]
+    expect(countFamilies(fonts)).toBe(2)
+    expect(countLibrary(fonts).all).toBe(2)
+  })
+
+  it('族名大小写不同算同一族', () => {
+    expect(countFamilies([face('Inter', true), face('inter', true)])).toBe(1)
+  })
+
+  it('只装了部分字重的族算「已安装」，不会两边都数', () => {
+    const counts = countLibrary([face('Inter', true), face('Inter', false)])
+    expect(counts.all).toBe(1)
+    expect(counts.enabled).toBe(1)
+    expect(counts.disabled).toBe(0)
+    expect(counts.enabled + counts.disabled).toBe(counts.all)
+  })
+
+  it('可变 / 收藏同样是按族算：族里有一个满足就算', () => {
+    const counts = countLibrary([
+      face('Inter', true, { variable: false, favorite: false }),
+      face('Inter', true, { variable: true, favorite: false }),
+    ])
+    expect(counts.variable).toBe(1)
+    expect(counts.favorite).toBe(0)
+  })
+
+  it('分类计数之和等于族总数', () => {
+    const fonts = [
+      face('Inter', true, { category: 'sans' }),
+      face('Inter', true, { category: 'sans' }),
+      face('Georgia', true, { category: 'serif' }),
+    ]
+    const counts = countLibrary(fonts)
+    const sum = Object.values(counts.categories).reduce((total, value) => total + value, 0)
+    expect(sum).toBe(counts.all)
   })
 })
 

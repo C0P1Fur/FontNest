@@ -153,6 +153,25 @@ export interface LibraryCounts {
   categories: Record<FontCategory, number>
 }
 
+/**
+ * 字体族数量：同一 family 的 Regular/Bold/Italic 算一款。
+ *
+ * 界面上的"我有多少个字体"说的都是这个数 —— 用户装的是字族，
+ * 数到字重（442 个）对比他心里的"几百款字体"没有意义。
+ */
+export function countFamilies(fonts: Font[]): number {
+  const families = new Set<string>()
+  for (const font of fonts) families.add(font.family.toLowerCase())
+  return families.size
+}
+
+/**
+ * 侧栏各项计数，**全部以字体族为单位**。
+ *
+ * 一个族可能只装了部分字重（比如只装了 Regular）。这类族的归属规则是：
+ * 只要**有一个**字重装上了就算「已安装」，否则算「未安装」——这样
+ * `enabled + disabled` 恒等于 `all`，不会出现"装了一部分，两边都数它"。
+ */
 export function countLibrary(fonts: Font[]): LibraryCounts {
   const categories: Record<FontCategory, number> = {
     sans: 0,
@@ -163,21 +182,44 @@ export function countLibrary(fonts: Font[]): LibraryCounts {
     cjk: 0,
   }
 
-  let enabled = 0
-  let variable = 0
-  let favorite = 0
+  // key 是小写族名；值记录这一族聚合后的状态
+  const families = new Map<
+    string,
+    { enabled: boolean; variable: boolean; favorite: boolean }
+  >()
 
   for (const font of fonts) {
-    if (font.enabled) enabled += 1
-    if (font.variable) variable += 1
-    if (font.favorite) favorite += 1
+    const key = font.family.toLowerCase()
+    const seen = families.get(key)
+    if (seen) {
+      seen.enabled ||= font.enabled
+      seen.variable ||= font.variable
+      seen.favorite ||= font.favorite
+      continue
+    }
+    families.set(key, {
+      enabled: font.enabled,
+      variable: font.variable,
+      favorite: font.favorite,
+    })
+    // 分类按族里遇到的第一个字重定 —— 同族字重的分类总是一致的，
+    // 用它而不是"每个分类各数一遍"，分类计数之和才等于 all
     categories[font.category] += 1
   }
 
+  let enabled = 0
+  let variable = 0
+  let favorite = 0
+  for (const family of families.values()) {
+    if (family.enabled) enabled += 1
+    if (family.variable) variable += 1
+    if (family.favorite) favorite += 1
+  }
+
   return {
-    all: fonts.length,
+    all: families.size,
     enabled,
-    disabled: fonts.length - enabled,
+    disabled: families.size - enabled,
     variable,
     favorite,
     categories,

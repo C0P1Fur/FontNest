@@ -14,7 +14,7 @@ import { SelectionBar } from './components/SelectionBar'
 import { ComparePanel } from './components/ComparePanel'
 import { CollectionPicker } from './components/CollectionPicker'
 import { Tour } from './components/Tour'
-import { applyQuery } from './lib/filter'
+import { applyQuery, countFamilies } from './lib/filter'
 import { flattenGroups, groupFonts, pickPrimary } from './lib/group'
 import { api, isTauriRuntime } from './lib/ipc'
 import { isMacOS } from './lib/platform'
@@ -480,7 +480,7 @@ export default function App() {
       </main>
 
       <Inspector font={selected} />
-      <StatusBar visible={visible.length} total={fonts.length} />
+      <StatusBar visible={countFamilies(visible)} total={countFamilies(fonts)} />
       <SelectionBar pickableFamilies={pickableFamilies} />
       <ComparePanel />
       <CollectionPicker />
