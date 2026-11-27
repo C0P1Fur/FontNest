@@ -36,7 +36,9 @@ export function Inspector({ font }: { font: Font | null }) {
   const container = useApp((state) => state.container)
   const toggleInCollection = useApp((state) => state.toggleInCollection)
 
-  const [tab, setTab] = useState<TabKey>('meta')
+  const tourShowingChars = useApp((state) => state.tourShowingChars)
+  const [chosenTab, setTab] = useState<TabKey>('meta')
+  const tab = tourShowingChars ? 'chars' : chosenTab
   const [axes, setAxes] = useState<Record<string, number>>({})
 
   const fontId = font?.id ?? ''
@@ -215,7 +217,7 @@ export function Inspector({ font }: { font: Font | null }) {
         ) : null}
 
         {tab === 'chars' ? (
-          <div className="tab-body">
+          <div className="tab-body" data-tour="chars-preview">
             <div className="charmap" style={face}>
               {chars.split('').map((char, index) => (
                 <span key={`${char}-${index}`}>{char}</span>

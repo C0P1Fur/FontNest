@@ -93,6 +93,7 @@ export interface AppState {
   catalogCancel: boolean
   /** 上手引导是否显示 */
   tourOpen: boolean
+  tourShowingChars: boolean
   /** 引导是否已完成或跳过（来自 ui.json） */
   tourSeen: boolean
   /** 热键抓到的截图；null 表示这次识别要从文件里选图 */
@@ -257,6 +258,7 @@ export const useApp = create<AppState>()((set, get) => ({
   catalogAllFailed: [],
   catalogCancel: false,
   tourOpen: false,
+  tourShowingChars: false,
   tourSeen: true,
   capture: null,
   appStatus: null,

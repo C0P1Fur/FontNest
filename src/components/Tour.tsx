@@ -56,7 +56,7 @@ const STEPS: StepDef[] = [
   },
   {
     key: 'chars',
-    selectors: ['[data-tour="chars"]'],
+    selectors: ['[data-tour="chars"]', '[data-tour="chars-preview"]'],
     placement: 'left',
     blocking: true,
     title: '先看它有没有你要的字',
@@ -64,11 +64,13 @@ const STEPS: StepDef[] = [
   },
   {
     key: 'compare',
-    selectors: ['[data-tour="compare"]'],
+    selectors: ['[data-tour="compare-actions"]'],
+    fallbackSelectors: ['[data-tour="compare"]'],
+    fallbackBody: '在「多选」中选择「对比字体」，勾选 2–6 个字体族，再点「对比」。',
     placement: 'bottom-end',
     blocking: true,
     title: '把几款字摆在一起比',
-    body: '从这里选「对比字体」，勾 2–6 个字体族，会用同一段文案、同一字号并排排开。挑字体最费劲的一步，从来回切换变成一眼扫过。',
+    body: '在「多选」中选择「对比字体」后，这里会展开操作栏。勾选 2–6 个字体族，再点「对比」，就能用同一段文字和字号查看差别。',
   },
   {
     key: 'containers',
@@ -99,6 +101,8 @@ interface Hole {
 export function Tour() {
   const open = useApp((state) => state.tourOpen)
   const fonts = useApp((state) => state.fonts)
+  const tourShowingChars = useApp((state) => state.tourShowingChars)
+  const selectionMode = useApp((state) => state.selectionMode)
   // 用 || 而不是 ??：mock 环境下 appStatus.hotkey 是空字符串，?? 兜不住
   const hotkey = useApp((state) => state.appStatus?.hotkey || 'Ctrl+Alt+Q')
   const finishTour = useApp((state) => state.finishTour)
@@ -118,6 +122,23 @@ export function Tour() {
   const anchorRef = useRef<HTMLElement | null>(null)
 
   const step = steps[index]
+
+  useLayoutEffect(() => {
+    if (!open) return
+    if (step?.key === 'chars') {
+      useApp.setState({ tourShowingChars: true })
+      return () => useApp.setState({ tourShowingChars: false })
+    }
+    if (step?.key !== 'compare') return
+    const { selectionMode, selectedFamilies, selectionBusy } = useApp.getState()
+    if (selectionBusy) return
+    useApp.setState({ selectionMode: 'compare', selectedFamilies: [] })
+    return () => {
+      if (useApp.getState().selectionMode === 'compare') {
+        useApp.setState({ selectionMode, selectedFamilies })
+      }
+    }
+  }, [open, step])
 
   // 开始引导时筛掉锚点不存在的步骤。刻意只依赖 open：
   // 中途布局变化不应该让步骤数跳变。
@@ -181,6 +202,7 @@ export function Tour() {
     }
 
     measure()
+    const frame = window.requestAnimationFrame(measure)
 
     const onResize = () => {
       setViewport({ width: window.innerWidth, height: window.innerHeight })
@@ -193,13 +215,19 @@ export function Tour() {
 
     const observer = new ResizeObserver(() => measure())
     observer.observe(document.body)
+    for (const element of elements) {
+      observer.observe(element)
+      element.addEventListener('animationend', measure)
+    }
 
     return () => {
+      window.cancelAnimationFrame(frame)
       window.removeEventListener('resize', onResize)
       window.removeEventListener('scroll', onScroll, true)
+      for (const element of elements) element.removeEventListener('animationend', measure)
       observer.disconnect()
     }
-  }, [open, steps, index, measure])
+  }, [open, steps, index, measure, tourShowingChars, selectionMode])
 
   // 量气泡实际尺寸，再做翻转与夹取
   useLayoutEffect(() => {
@@ -277,6 +305,7 @@ export function Tour() {
 
       if (event.key === 'Escape') {
         event.preventDefault()
+        event.stopPropagation()
         finish(index)
       } else if (event.key === 'ArrowRight' || (event.key === 'Enter' && !typing)) {
         event.preventDefault()
