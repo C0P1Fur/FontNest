@@ -10,7 +10,10 @@
 //!
 //! 安全红线（缺一条都不许合）：
 //!   · 只安装来源为 `Custom` 的字体 —— 永远不碰系统字体目录里已有的文件；
+//!   · **登记名已被别人的字体占用时拒绝安装**：登记名由「族名 样式 (格式)」
+//!     拼成，和系统已有字体天然撞名，覆盖它等于劫持用户原有字体；
 //!   · 卸载前校验哈希，文件被替换过就拒绝删除，只报告；
+//!   · **卸载只删自己的登记**：登记名被别的字体接管后，不能顺手删掉它；
 //!   · 删除走 remove_file 直接删，**不做备份**：源文件一直在字体库里，
 //!     卸载随时能重装；留一份没人会翻的副本只是白占磁盘；
 //!   · 卸载顺序是 文件 → 注册表 → 清单，删不掉文件就整体放弃，不留半截状态；
@@ -212,6 +215,12 @@ pub trait Registry {
     fn set(&self, value_name: &str, file_name: &str) -> Result<(), CoreError>;
     fn remove(&self, value_name: &str) -> Result<(), CoreError>;
     fn exists(&self, value_name: &str) -> bool;
+    /// 这条登记当前指向哪个文件；`None` 表示没有这条登记。
+    ///
+    /// 登记名由「字体族 + 样式 + 格式」拼成，和系统里已有的字体天然撞名。
+    /// 安装/卸载都靠它判断"这条登记是不是我们的" —— 没有这个判断，
+    /// 装一个同名字体就会覆盖用户原有字体的登记，卸载时还会把它删掉。
+    fn get(&self, value_name: &str) -> Option<String>;
 }
 
 pub struct WindowsRegistry<'a> {
@@ -250,14 +259,23 @@ impl Registry for WindowsRegistry<'_> {
     }
 
     fn exists(&self, value_name: &str) -> bool {
+        self.get(value_name).is_some()
+    }
+
+    fn get(&self, value_name: &str) -> Option<String> {
         use winreg::enums::HKEY_CURRENT_USER;
         use winreg::RegKey;
 
-        RegKey::predef(HKEY_CURRENT_USER)
-            .open_subkey(self.path)
-            .ok()
-            .and_then(|key| key.get_value::<String, _>(value_name).ok())
-            .is_some()
+        let key = RegKey::predef(HKEY_CURRENT_USER).open_subkey(self.path).ok()?;
+        match key.get_value::<String, _>(value_name) {
+            Ok(value) => Some(value),
+            // 值存在但读不成字符串（类型不是 REG_SZ）：当成"别人的、读不出来"。
+            // 用不可能匹配文件名的占位符 —— 宁可拒绝安装，也不覆盖看不明白的东西。
+            Err(_) => key
+                .get_raw_value(value_name)
+                .ok()
+                .map(|_| "<unreadable>".to_string()),
+        }
     }
 }
 
@@ -276,6 +294,10 @@ impl Registry for PassiveRegistry {
     }
     fn exists(&self, _value_name: &str) -> bool {
         true
+    }
+    /// 这两边没有"登记名"这个概念，文件落盘即装好，谈不上撞名。
+    fn get(&self, _value_name: &str) -> Option<String> {
+        None
     }
 }
 
@@ -315,6 +337,9 @@ impl Registry for MemoryRegistry {
     }
     fn exists(&self, value_name: &str) -> bool {
         self.cells.borrow().contains_key(value_name)
+    }
+    fn get(&self, value_name: &str) -> Option<String> {
+        self.cells.borrow().get(value_name).cloned()
     }
 }
 
@@ -406,6 +431,25 @@ pub fn install(
 
     let plan = plan_install(font, home)?;
 
+    /*
+     * 所有权校验：登记名已被别人的字体占用时**拒绝安装**。
+     *
+     * 登记名是「族名 样式 (格式)」拼的，和系统里已有字体天然撞名 ——
+     * 直接 set 会覆盖用户原有字体的登记，让它指向我们的文件；之后卸载
+     * 再把这条登记删掉，用户原来的字体就彻底失去登记了。
+     *
+     * 这里的判断放在最前面：还没建目录、没拷文件，拒绝就是干净拒绝。
+     */
+    if let Some(existing) = registry.get(&plan.registry_value) {
+        if !existing.eq_ignore_ascii_case(&plan.file_name) {
+            return Err(CoreError::Invalid(format!(
+                "系统里已经有同名的字体登记「{}」，指向 {}。\
+                 为了不覆盖你原有的字体，这次安装被拒绝 —— 请先卸载那款字体，或改用别的名字。",
+                plan.registry_value, existing
+            )));
+        }
+    }
+
     std::fs::create_dir_all(&home.font_dir)
         .map_err(|error| CoreError::Io(format!("创建字体目录失败：{error}")))?;
 
@@ -471,7 +515,18 @@ pub fn uninstall(
         })?;
     }
 
-    registry.remove(&record.registry_value)?;
+    // 只删属于我们的登记：这条登记名可能已经被别的字体接管了。
+    // 无脑 remove 会把用户原有的字体登记一起删掉。
+    if let Some(existing) = registry.get(&record.registry_value) {
+        let ours = record
+            .target
+            .rsplit(['\\', '/'])
+            .next()
+            .unwrap_or_default();
+        if existing.eq_ignore_ascii_case(ours) {
+            registry.remove(&record.registry_value)?;
+        }
+    }
 
     manifest.remove(font_id);
     manifest.save()?;
@@ -671,6 +726,76 @@ mod tests {
             .map(|entries| entries.count())
             .unwrap_or(0);
         assert_eq!(leftover, 0, "卸载后字体目录应当为空");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 登记名撞上别人的字体时必须拒绝安装。
+    ///
+    /// 登记名是「族名 样式 (格式)」拼的，和系统里已有字体天然撞名。
+    /// 以前直接 set 会覆盖用户原有字体的登记，卸载时还会把它删掉 ——
+    /// 用户原有的字体就彻底失去登记了。
+    #[test]
+    fn install_refuses_a_registry_name_owned_by_someone_else() {
+        let root = scratch("collide");
+        let home = FontHome::sandboxed(root.join("home"));
+        let registry = MemoryRegistry::default();
+        let mut manifest = Manifest::load(root.join("installed.json"));
+
+        let font = sample_font(&root, "font-collide");
+        let plan = plan_install(&font, &home).expect("应当能规划");
+
+        // 用户自己的字体已经占了这个登记名
+        registry
+            .set(&plan.registry_value, "UserOwnedFont.ttf")
+            .unwrap();
+
+        let error = install(&font, &home, &registry, &mut manifest)
+            .expect_err("登记名被占用时安装应当被拒绝");
+        assert!(
+            error.to_string().contains("登记"),
+            "错误信息要说清楚原因：{error}"
+        );
+
+        // 用户原有的登记必须原样保留
+        assert_eq!(
+            registry.get(&plan.registry_value).as_deref(),
+            Some("UserOwnedFont.ttf"),
+            "绝不能覆盖别人的登记"
+        );
+        assert!(!manifest.owns("font-collide"), "清单不该有记录");
+        assert!(!plan.target.exists(), "被拒绝的安装不该留下任何文件");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 卸载只删自己的登记：登记名被别的字体接管后，不能顺手删掉它。
+    #[test]
+    fn uninstall_keeps_a_registry_name_that_points_elsewhere() {
+        let root = scratch("takenover");
+        let home = FontHome::sandboxed(root.join("home"));
+        let registry = MemoryRegistry::default();
+        let mut manifest = Manifest::load(root.join("installed.json"));
+
+        let font = sample_font(&root, "font-b");
+        install(&font, &home, &registry, &mut manifest).expect("安装应成功");
+        let record = manifest.find("font-b").cloned().expect("清单应有记录");
+        let target = PathBuf::from(&record.target);
+
+        // 模拟"这条登记后来被别人的字体接管了"
+        registry
+            .set(&record.registry_value, "SomeoneElse.ttf")
+            .unwrap();
+
+        uninstall("font-b", &home, &registry, &mut manifest).expect("卸载应成功");
+
+        assert_eq!(
+            registry.get(&record.registry_value).as_deref(),
+            Some("SomeoneElse.ttf"),
+            "别人的登记不能被我们删掉"
+        );
+        assert!(!target.exists(), "我们自己的文件仍然要删除");
+        assert!(!manifest.owns("font-b"), "清单记录应当清掉");
 
         let _ = std::fs::remove_dir_all(&root);
     }

@@ -62,7 +62,16 @@ pub fn set_enabled(
     for id in &ids {
         match library.set_enabled(id, enabled) {
             Ok(()) => changed += 1,
-            Err(error) => failed.push(format!("{id}：{error}")),
+            Err(error) => {
+                // 报族名而不是内部 id：安装被拒时用户需要一眼认出是哪款字体
+                let label = library
+                    .fonts()
+                    .iter()
+                    .find(|font| font.id == *id)
+                    .map(|font| font.family.clone())
+                    .unwrap_or_else(|| id.clone());
+                failed.push(format!("{label}：{error}"));
+            }
         }
     }
 
