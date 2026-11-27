@@ -1,181 +1,153 @@
 <div align="center">
 
-<img src="src-tauri/icons/128x128.png" width="96" height="96" alt="FontNest 探头喵图标">
+<img src="src-tauri/icons/128x128.png" width="96" height="96" alt="FontNest cat icon">
 
 <h1>FontNest</h1>
 
-<p><strong>截图找字体，细看每个字，选出最合适的那一款。</strong></p>
-<p>本地字体工具 · 截图识别 · 字符预览 · 字体对比 · 分类整理</p>
+<p><strong>English</strong> · <a href="README.zh-CN.md">简体中文</a></p>
+
+<p><strong>Find fonts from screenshots, inspect individual characters, and pick the right typeface.</strong></p>
+<p>Local font manager · Screenshot matching · Character previews · Font comparison · Collections</p>
 
 <p>
-  <a href="https://github.com/C0P1Fur/FontNest/releases"><img src="https://img.shields.io/github/v/release/C0P1Fur/FontNest?include_prereleases&amp;style=flat-square&amp;label=Preview&amp;color=6654A4" alt="最新版本（含预览版）"></a>
-  <a href="#下载安装"><img src="https://img.shields.io/badge/Windows-x64-3568AD?style=flat-square" alt="Windows x64"></a>
+  <a href="https://github.com/C0P1Fur/FontNest/releases"><img src="https://img.shields.io/github/v/release/C0P1Fur/FontNest?include_prereleases&amp;style=flat-square&amp;label=Preview&amp;color=6654A4" alt="Latest release, including previews"></a>
+  <a href="#download-and-install"><img src="https://img.shields.io/badge/Windows-x64-3568AD?style=flat-square" alt="Windows x64"></a>
   <a href="https://v2.tauri.app/"><img src="https://img.shields.io/badge/Tauri-2-24C8DB?style=flat-square&amp;logo=tauri&amp;logoColor=white" alt="Tauri 2"></a>
   <a href="https://react.dev/"><img src="https://img.shields.io/badge/React-19-149ECA?style=flat-square&amp;logo=react&amp;logoColor=white" alt="React 19"></a>
-  <a href="#许可证"><img src="https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-497264?style=flat-square" alt="MIT 或 Apache-2.0 许可证"></a>
+  <a href="#license"><img src="https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-497264?style=flat-square" alt="MIT or Apache-2.0 license"></a>
 </p>
 
 <p>
-  <a href="https://github.com/C0P1Fur/FontNest/releases/"><img src="https://img.shields.io/badge/下载_FontNest_预览版-latest-3568AD?style=for-the-badge" alt="直接下载 FontNest 预览版"></a>
+  <a href="https://github.com/C0P1Fur/FontNest/releases/"><img src="https://img.shields.io/badge/Download_FontNest_Preview-latest-3568AD?style=for-the-badge" alt="Download the FontNest preview"></a>
 </p>
 
-<p><a href="https://github.com/C0P1Fur/FontNest/releases">全部发布版本</a> · <a href="#界面预览">界面预览</a> · <a href="#从源码编译与运行">源码构建</a></p>
+<p><a href="https://github.com/C0P1Fur/FontNest/releases">All releases</a> · <a href="#screenshots">Screenshots</a> · <a href="#build-and-run-from-source">Build from source</a></p>
 
 </div>
 
-看到喜欢的字体，却不知道叫什么？FontNest 可以根据文字截图，在你的本地字库中寻找相似字体。
+Found a font you like but don't know its name? FontNest searches your local font library for typefaces that resemble the text in a screenshot.
 
-找到候选后，查看字母、数字和汉字的细节，再用同一段文字对比多款字体，最后将选中的字体收进分类夹。让找字体、选字体和整理字体连成一套顺手的流程。
+Inspect letters, numbers, and Chinese characters in the results, compare typefaces using the same sample text, and save your picks to collections.
 
-> 当前主要提供 Windows 使用教程。预览版仍在完善中，功能限制见下文。
+> This guide focuses on Windows. The preview is still in development. See [platform support and limitations](#platform-support-and-limitations) for details.
 
-## 下载安装
+## Download and install
 
-**当前预览版仅保证Windows用户能够成功下载安装**
+**Windows is the supported platform for installing the current preview.**
 
-**[点击下载 FontNest](https://github.com/C0P1Fur/FontNest/releases)**
+**[Download FontNest](https://github.com/C0P1Fur/FontNest/releases)**
 
-1. 下载 EXE 安装程序，双击运行并按向导完成安装；EXE 和 MSI 任选一种即可。
-2. 从开始菜单启动 **FontNest**。
-3. 等待首次字体扫描完成，即可浏览本机字体或添加自己的字体目录。
+1. Download either the EXE or MSI installer, then run it and follow the installation wizard.
+2. Launch **FontNest** from the Start menu.
+3. Wait for the initial scan to finish, then browse your system fonts or add your own font folders.
 
-安装发布版不需要 Node.js、pnpm、Rust 或 C++ 构建工具。如果启动时提示缺少 WebView2，请安装 [Microsoft WebView2 Evergreen Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/)。
+The installer runs without Node.js, pnpm, Rust, or C++ build tools. If the app reports that WebView2 is missing, install the [Microsoft WebView2 Evergreen Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/).
 
-## 界面预览
+## Screenshots
 
 <p align="center">
-  <img src="assets/screenshots/fontnest-main.png" width="900" alt="FontNest Windows 桌面版：字体列表与详情预览">
+  <img src="assets/screenshots/fontnest-main.png" width="900" alt="Font list and detail preview in the FontNest Windows desktop app">
   <br>
-  <em>实际 Windows 桌面版截图，展示本机字体扫描结果。字体种类和数量取决于你的电脑。</em>
+  <em>The Windows desktop app after a local scan. The fonts shown depend on your computer.</em>
 </p>
 
-## 核心功能
+## Features
 
-### 截图识别字体
+### Match fonts from screenshots
 
-看到海报、网页或设计稿里喜欢的字体，不必再挨个翻找字库。
+Use a screenshot of text from a poster, webpage, or design mockup to find similar fonts, including scanned fonts you haven't installed.
 
-选一张文字截图，输入图中显示的文字，FontNest 会在已扫描的本地字体中寻找相似候选，包含尚未安装的字体。
+1. Open **Font Recognition** from the top bar and choose an image, or drag a screenshot file into the app. You can also copy a screenshot to the clipboard and press `Ctrl+Alt+Q` while FontNest is running.
+2. Use an image cropped to a single line of text. Local PaddleOCR attempts to fill in the text. Check the result or enter the text manually, then start recognition.
+3. Browse the matches and open their details to confirm your choice.
 
-**使用方式：**
-
-1. 点击顶栏的“字体识别”，选择图片或将一张截图文件拖入应用窗口。也可以将截图复制到剪贴板，在应用运行时按 `Ctrl+Alt+Q`。
-2. 选择或拖入已经截好的一行文字。本地 PaddleOCR 会尝试填入原文。核对或修正后点击“开始识别”，也可以直接手动输入。
-3. 查看候选字体，并进入详情进一步确认。
-
-在本仓库运行 CLI 示例或了解两阶段匹配，参见 [FontFinderLocal 识别方案迁移与复现指南](FONT_MATCHING_REPRODUCTION.zh-CN.md)。
+For a CLI example and an explanation of the two-stage matching process, see the [FontFinderLocal migration and reproduction guide (Simplified Chinese)](FONT_MATCHING_REPRODUCTION.zh-CN.md).
 
 <p align="center">
-  <img src="assets/screenshots/fontnest-recognize.png" width="900" alt="FontNest 字体识别入口">
+  <img src="assets/screenshots/fontnest-recognize.png" width="900" alt="FontNest screenshot recognition panel">
   <br>
-  <em>选择截图，输入文字，即可开始本地字体比对。图片展示的是识别入口。</em>
+  <em>Choose a screenshot and confirm its text to start matching local fonts.</em>
 </p>
 
-### 字符预览
+### Preview characters
 
-一段样张能看出整体风格，但真正影响选择的，常常是某个字母、数字或标点的细节。
+Open the **Characters** tab in a font's detail panel to inspect glyph shapes, strokes, and proportions in a preset grid.
 
 <p align="center">
-  <img src="assets/screenshots/fontnest-preview.png" width="250" alt="FontNest 字符预览">
+  <img src="assets/screenshots/fontnest-preview.png" width="250" alt="FontNest character preview grid">
 </p>
 
-选中字体后，打开详情面板的 **“字符”** 标签，即可用当前字体查看预设字符网格，观察字形结构、笔画和比例。
+- Compare uppercase and lowercase letterforms.
+- Inspect numerals and common symbols for use in interfaces, headlines, and body text.
+- Examine representative Chinese characters when the font supports them.
+- Check the sample text and font metadata alongside individual characters.
 
-- 比较大小写字母的造型，观察字体的个性。
-- 查看数字和常见符号，判断是否适合界面、标题或正文。
-- 对包含中文样本的字体，观察代表性汉字的结构。
-- 配合样张预览和字体元数据，进一步判断是否适合当前设计。
+The grid shows a preset sample. Its appearance depends on the font's character coverage.
 
-当前字符面板展示的是预设样本，并非完整 Unicode 字符表；实际显示效果取决于字体的字符覆盖范围。
+### Compare fonts
 
-### 字体对比
-
-几款字体单独看都不错，放到一起才容易看出差别。
+Compare **2–6 font families** in one panel, with each family shown on its own row using the same sample text and size.
 
 <p align="center">
-  <img src="assets/screenshots/fontnest-comparison.png" width="900" alt="FontNest 字体对比">
+  <img src="assets/screenshots/fontnest-comparison.png" width="900" alt="FontNest font comparison panel">
 </p>
 
-FontNest 支持同时对比 **2–6 个字体族**，使用相同的样张文字和字号逐行展示，让注意力集中在字形本身。
+1. Set the sample text and font size in the main view.
+2. Enter multi-select mode and choose 2–6 font families.
+3. Click **Compare** to see how the selected families render the sample.
 
-**使用方式：**
+Try the actual headline or body copy you plan to use. The comparison shows one style per family and prefers Regular when available.
 
-1. 在主界面设置想比较的样张文字和字号。
-2. 进入多选，选择 2–6 个字体族。
-3. 点击“对比”，在同一面板中查看不同字体的表现。
+### Organize fonts into collections
 
-可以把实际要用的标题或正文设为样张，直接判断哪款字体更适合当前内容。
-
-对比以字体族为单位，每个字体族优先使用 Regular 样式；当前不是同一字体族内的多字重对比。
-
-### 容器分类
-
-按项目、用途或风格建立分类夹，把需要的字体放在一起，下次使用时直接进入对应分类。
+Group fonts by project, use, or style. For example, create collections for a brand's typography, Chinese display fonts, or monospaced and UI fonts.
 
 <p align="center">
-  <img src="assets/screenshots/fontnest-categories.png" width="250" alt="FontNest 容器分类">
+  <img src="assets/screenshots/fontnest-categories.png" width="250" alt="Built-in views and custom collections in the FontNest sidebar">
 </p>
 
-例如：
+1. Create a collection in the sidebar.
+2. Add selected fonts to the collection.
+3. Open the collection to browse its fonts and narrow the results by search or type.
 
-- **品牌项目**：整理品牌标题、正文和辅助字体。
-- **中文标题**：集中收纳适合海报与封面的字体。
-- **代码与界面**：整理等宽字体和界面候选字体。
+Built-in views such as **All Fonts** and custom collections each have their own sidebar entry. Adding a font to a collection records its membership and leaves its file and installation status intact.
 
-左侧的“全部字体”等内置视图与自定义分类夹，都是独立的浏览入口。进入某个容器后，再用搜索和类型筛选缩小范围。
+### Manage your font library
 
-**使用方式：**
+- **Scan and preview** system fonts and custom folders, including fonts you haven't installed.
+- **Search and filter** by font information, type, and status.
+- **Favorite** fonts you use often.
+- **Activate and deactivate** fonts for the current Windows user. FontNest manages the copies it installs.
+- **Switch themes** between light and dark.
 
-1. 在左侧新建分类夹。
-2. 将选中的字体添加到分类夹。
-3. 点击分类夹，浏览和筛选其中的字体。
+## Platform support and limitations
 
-分类只整理字体的归属关系，不移动原文件，也不会因为加入分类夹而自动安装字体。
+The v0.1.0 release also includes builds for macOS on Apple Silicon and Linux x64. Installation, runtime behavior, and feature parity on those platforms are unverified in this guide.
 
-### 日常管理同样齐全
+- FontNest scans `.ttf`, `.otf`, `.ttc`, and `.otc`. Web font formats such as WOFF and WOFF2 are currently unsupported.
+- System fonts are read-only. Deactivation applies to fonts installed by FontNest.
+- Screenshot matching searches the local fonts that FontNest has scanned.
+- Local OCR attempts to fill in the screenshot text. Check it or enter it manually before matching fonts.
+- Clear, undistorted images of a single line of text work best. Busy backgrounds, blur, perspective, and unusual spacing can affect results.
 
-- **扫描与预览**：扫描系统字体和自定义目录，预览未安装字体。
-- **搜索与筛选**：按字体信息查找，结合类型和状态筛选。
-- **收藏**：快速标记常用字体。
-- **启用与停用**：在 Windows 当前用户范围安装字体，管理由 FontNest 安装的副本。
-- **明暗主题**：根据使用环境切换界面主题。
+## Build and run from source
 
-## 平台支持与限制
+Use these steps to modify, debug, or build FontNest on Windows. Run the project commands in PowerShell from the repository root, where `package.json`, `Cargo.toml`, and `src-tauri` are located.
 
-本文主要面向 Windows。v0.1.0 发布页还提供 macOS Apple Silicon 和 Linux x64 构建产物；这些产物的存在不代表各平台功能完全一致，本文尚未验证其安装与运行情况。
+The first dependency installation and build require internet access. The initial Rust build may take a while.
 
-使用前请了解：
+### 1. Set up the development environment
 
-- 支持扫描 `.ttf`、`.otf`、`.ttc` 和 `.otc`；暂不支持 WOFF、WOFF2 等网页字体格式。
-- 系统字体作为只读内容展示；停用操作只管理 FontNest 自己安装的字体。
-- 截图识别依赖本地字库，无法找出本机没有的字体。
-- 识别时必须手动输入截图中的文字，不会自动识别文字内容。
-- 干净、清晰的单行文字图效果更好；复杂背景、模糊、透视和特殊字间距可能影响结果。
+- **Git** to clone the repository. You can also download a source ZIP from GitHub.
+- **Node.js 24.x**, including npm, to satisfy the Vite and Vitest versions in the lockfile.
+- **pnpm 11.x** for the project's dependency build-script configuration.
+- **Stable Rust with the MSVC toolchain** to compile the desktop app. The project has no verified minimum Rust version.
+- **Microsoft C++ Build Tools** with the **Desktop development with C++** workload.
+- **Microsoft Edge WebView2 Runtime** to render the desktop UI.
 
-## 从源码编译与运行
+#### Install Git and Node.js
 
-**仅使用软件，请优先下载上方预览版。以下步骤面向需要修改代码、调试或自行构建的用户。**
-
-下面的命令使用 Windows PowerShell。除环境安装步骤外，请在项目根目录执行，即同时包含 `package.json`、`Cargo.toml` 和 `src-tauri` 的目录。
-
-首次安装依赖和编译需要联网，Rust 首次编译可能耗时较长。
-
-### 1. 准备开发环境
-
-需要准备：
-
-- **Git**：用于获取源码。通过 GitHub 下载源码 ZIP 时可跳过。
-- **Node.js 24.x**：包含 npm，用于安装依赖和构建前端。这里选择 24.x，与当前锁文件中的 Vite、Vitest 版本要求兼容。
-- **pnpm 11.x**：项目使用这一版本系列的依赖构建脚本配置。
-- **Rust stable，MSVC 工具链**：用于编译桌面程序。项目尚未声明经过验证的最低 Rust 版本。
-- **Microsoft C++ Build Tools**：需要“使用 C++ 的桌面开发”工作负载。
-- **Microsoft Edge WebView2 Runtime**：用于显示桌面界面，很多 Windows 电脑已预装。
-
-#### 安装 Git 和 Node.js
-
-分别从 [Git 官网](https://git-scm.com/downloads/win)和 [Node.js 官网](https://nodejs.org/en/download)下载安装程序。
-
-Node.js 选择 **24.x**。安装完成后重新打开 PowerShell，检查：
+Download the Windows installers from the [Git website](https://git-scm.com/downloads/win) and the [Node.js website](https://nodejs.org/en/download). Select Node.js **24.x**. Reopen PowerShell after installing and check the versions.
 
 ```powershell
 git --version
@@ -183,34 +155,32 @@ node --version
 npm --version
 ```
 
-每条命令都应输出版本号，其中 Node.js 应为 `v24.x.x`。
+Each command should report a version. Node.js should report `v24.x.x`.
 
-#### 安装 pnpm
+#### Install pnpm
 
-使用 npm 安装指定主版本，避免直接安装其他主版本：
+Use npm to install the project's pnpm major version. See the [pnpm installation guide](https://pnpm.io/installation) for more details.
 
 ```powershell
 npm install --global pnpm@11
 pnpm --version
 ```
 
-版本号应以 `11.` 开头。安装方法也可参考 [pnpm 官方文档](https://pnpm.io/installation)。
+The version should start with `11.`.
 
-#### 安装 C++ 构建工具
+#### Install the C++ build tools
 
-下载并打开 [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) 安装程序：
+Download and open the [Visual Studio Build Tools installer](https://visualstudio.microsoft.com/visual-cpp-build-tools/).
 
-1. 选择 **“使用 C++ 的桌面开发”**。
-2. 保留该工作负载中的 MSVC 编译工具和 Windows SDK。
-3. 完成安装；如果提示重启，请先重启。
+1. Select **Desktop development with C++**.
+2. Keep the MSVC compiler tools and Windows SDK selected.
+3. Complete the installation and restart if prompted.
 
-如果已经安装 Visual Studio，可在 Visual Studio Installer 中检查是否已安装该工作负载。
+If you already have Visual Studio, check for the workload in Visual Studio Installer.
 
-#### 安装 Rust
+#### Install Rust
 
-从 [Rust 官网](https://www.rust-lang.org/tools/install)下载并运行 `rustup-init.exe`，使用适合本机架构的 MSVC 工具链。
-
-安装后重新打开 PowerShell：
+Download and run `rustup-init.exe` from the [Rust website](https://www.rust-lang.org/tools/install). Use the MSVC toolchain for your machine's architecture. Reopen PowerShell and run the following commands.
 
 ```powershell
 rustup default stable-msvc
@@ -219,144 +189,106 @@ cargo --version
 rustup show active-toolchain
 ```
 
-最后一条输出的工具链名称应包含 `windows-msvc`。
+The active toolchain name should include `windows-msvc`.
 
-#### 检查 WebView2
+#### Check WebView2
 
-如果电脑已有 **Microsoft Edge WebView2 Runtime**，无需重复安装。
+If Microsoft Edge WebView2 Runtime is missing, install the Evergreen Runtime from the [Microsoft WebView2 download page](https://developer.microsoft.com/en-us/microsoft-edge/webview2/).
 
-如果没有，或应用启动时提示缺少 WebView2，请从 [Microsoft WebView2 下载页面](https://developer.microsoft.com/en-us/microsoft-edge/webview2/)安装 Evergreen Runtime。
+For details on the C++ tools, MSVC toolchain, and WebView2, see [Tauri's Windows prerequisites](https://v2.tauri.app/start/prerequisites/#windows).
 
-C++ 工具、MSVC 工具链和 WebView2 的配置依据可参考 [Tauri Windows 环境准备文档](https://v2.tauri.app/start/prerequisites/#windows)。
+### 2. Get the source
 
-### 2. 获取源码
-
-在希望存放项目的位置打开 PowerShell。
-
-克隆项目并进入源码目录：
+Open PowerShell where you want to store the project, then clone the repository and enter its directory.
 
 ```powershell
 git clone https://github.com/C0P1Fur/FontNest.git FontNest
 cd FontNest
 ```
 
-也可以通过 GitHub 的 **Code → Download ZIP** 下载源码，解压后在包含 `package.json` 的文件夹中打开 PowerShell。
+You can also select **Code → Download ZIP** on GitHub, extract it, and open PowerShell in the folder containing `package.json`.
 
-确认当前目录正确：
+Check that PowerShell lists all three entries.
 
 ```powershell
 Get-Item package.json, Cargo.toml, src-tauri
 ```
 
-应显示这三个文件或目录，而不是“找不到路径”。
-
-### 3. 安装项目依赖
+### 3. Install project dependencies
 
 ```powershell
 pnpm install --frozen-lockfile
 ```
 
-此步骤安装前端依赖和项目使用的 Tauri 命令行工具。Rust 依赖会在后续桌面编译时下载。
+This installs the frontend dependencies and the Tauri CLI. The desktop build downloads the Rust dependencies.
 
-### 4. 启动桌面开发模式
-
-希望先确认程序能正常运行，可以执行：
+### 4. Run the desktop app in development mode
 
 ```powershell
 pnpm desktop
 ```
 
-该命令会自动启动前端开发服务并编译 Rust 后端，无需提前运行 `pnpm dev`。
+This starts the frontend dev server, compiles the Rust backend, and opens the **FontNest** desktop window. On the first launch, FontNest scans your local fonts and shows the results in its font list.
 
-成功后会打开 **FontNest 桌面窗口**，首次启动扫描本机字体，随后显示字体列表。运行期间保留终端；结束调试时在终端按 `Ctrl+C`。
+Keep the terminal open during development. Press `Ctrl+C` to stop the debug session.
 
-这是开发模式，会编译调试版本，**不等同于安装应用**。
+### 5. Compile a release build
 
-### 5. 编译正式版本
-
-仅需要编译后直接运行，可以跳过安装器打包：
+To build a standalone executable, use `--no-bundle` to skip the installer packaging step. See the [Tauri CLI reference](https://v2.tauri.app/reference/cli/#build).
 
 ```powershell
 pnpm tauri build --no-bundle
 ```
 
-`--no-bundle` 会跳过打包步骤，但仍编译正式版本，详见 [Tauri CLI 文档](https://v2.tauri.app/reference/cli/#build)。
-
-在默认构建目录、未指定额外目标平台的情况下，可执行文件位于：
-
-```text
-target/release/fontnest.exe
-```
-
-编译成功后运行：
+With the default build directory and target, the executable is at `target/release/fontnest.exe`. Run it from the project root.
 
 ```powershell
 .\target\release\fontnest.exe
 ```
 
-这个文件是**可执行程序，不是安装包**。启动它不需要保持 Vite 开发服务运行，但电脑仍需具备 WebView2 Runtime。
+The executable requires WebView2 Runtime and runs independently of the Vite dev server. If you set `CARGO_TARGET_DIR` or build for a different target, check the build log for the output path.
 
-如果你配置了 `CARGO_TARGET_DIR` 或额外编译目标，产物目录会有所不同，请以构建日志为准。
+### 6. Build an installer (optional)
 
-### 6. 可选：自行生成安装器
-
-当前配置已启用安装器打包。官方预览版可直接下载；以下命令用于生成包含你本地修改的安装器。
-
-如果希望从源码生成 NSIS 安装器：
+To package an NSIS installer with your local changes, run:
 
 ```powershell
 pnpm tauri build --bundles nsis
 ```
 
-默认输出目录为：
-
-```text
-target/release/bundle/nsis/
-```
-
-构建成功后，可打开目录，双击生成的安装程序：
+The default output directory is `target/release/bundle/nsis/`. Open it and run the generated installer.
 
 ```powershell
 Invoke-Item .\target\release\bundle\nsis
 ```
 
-当前 NSIS 配置使用当前用户安装模式，提供简体中文和英文界面。
+The NSIS installer is configured for per-user installation and offers Simplified Chinese and English.
 
-项目的完整构建命令是：
+To build all bundles specified by the current `targets: "all"` configuration, run:
 
 ```powershell
 pnpm desktop:build
 ```
 
-它会按照当前 `targets: "all"` 配置执行打包。在 Windows 上，MSI 打包可能需要额外系统组件；如果只需要安装使用，可以先选择上面的 NSIS 命令。
+MSI packaging on Windows may require additional system components. Check the build log for the generated filenames.
 
-所有产物均需本机实际构建成功后才会生成，具体文件名以构建日志为准。
+### Preview the frontend in a browser
 
-### 仅预览界面
-
-如果只想查看或开发前端界面，在安装前端依赖后运行：
+After installing the frontend dependencies, start Vite and open [localhost on port 1420](http://localhost:1420).
 
 ```powershell
 pnpm dev
 ```
 
-在浏览器打开：
+Browser mode uses mock data. Use the desktop app to browse your local font library, install or remove fonts, and match screenshots.
 
-[http://localhost:1420](http://localhost:1420)
+## Troubleshooting
 
-浏览器模式使用内置 mock 数据，不读取真实本地字库，也不执行真实的字体安装、卸载或截图识别。
+### PowerShell can't find node, pnpm, or cargo
 
-完整功能请使用桌面模式。
+Reopen PowerShell so it picks up changes to PATH, then rerun the version checks. If a command is still missing, check that its installer added it to PATH.
 
-## 常见问题
-
-### PowerShell 提示找不到 node、pnpm 或 cargo
-
-先关闭并重新打开 PowerShell，让新安装工具的 PATH 设置生效，再运行对应的版本检查命令。
-
-如果仍然找不到，请确认相关工具已经安装，并检查安装程序是否配置了 PATH。
-
-如果提示无法运行 `npm.ps1` 或 `pnpm.ps1`，可以使用对应的命令入口，例如：
+If PowerShell blocks `npm.ps1` or `pnpm.ps1`, use the corresponding `.cmd` entry points.
 
 ```powershell
 npm.cmd install --global pnpm@11
@@ -364,121 +296,107 @@ pnpm.cmd install --frozen-lockfile
 pnpm.cmd desktop
 ```
 
-### 编译提示找不到 link.exe 或 Windows SDK
+### The build can't find link.exe or the Windows SDK
 
-打开 Visual Studio Installer，确认安装了“使用 C++ 的桌面开发”、MSVC 工具和 Windows SDK。
-
-同时检查：
+In Visual Studio Installer, verify that **Desktop development with C++**, the MSVC tools, and the Windows SDK are installed. Check that the active Rust toolchain includes `windows-msvc`.
 
 ```powershell
 rustup show active-toolchain
 ```
 
-工具链应包含 `windows-msvc`。环境修复后重新打开终端再编译。
+After fixing the setup, reopen PowerShell and rebuild.
 
-### 安装依赖时提示 Node.js 版本不支持
+### Dependency installation reports an unsupported Node.js version
 
-使用前文推荐的 Node.js 24.x。
+Use Node.js 24.x. The testing tools in the lockfile require a newer Node.js version than Vite alone.
 
-当前锁文件中的测试工具有更高的 Node.js 版本要求，仅满足 Vite 的最低版本并不足以覆盖整个项目的开发依赖。
+### pnpm skipped the esbuild build script
 
-### 提示 esbuild 构建脚本被跳过
-
-确认使用 pnpm 11.x，并且项目根目录中的 `pnpm-workspace.yaml` 保留了：
+Confirm you're using pnpm 11.x and that `pnpm-workspace.yaml` contains the following setting.
 
 ```yaml
 allowBuilds:
   esbuild: true
 ```
 
-检查完成后重新执行依赖安装；必要时执行：
+Run dependency installation again. If needed, rebuild esbuild.
 
 ```powershell
 pnpm rebuild esbuild
 ```
 
-### 提示 1420 端口被占用
+### Port 1420 is already in use
 
-项目使用固定的 `1420` 端口。
+The dev server uses port `1420`. If `pnpm dev` is already running, stop it with `Ctrl+C` before running `pnpm desktop`, which starts its own frontend dev server.
 
-如果已经运行了 `pnpm dev`，请先在那个终端按 `Ctrl+C`，再执行 `pnpm desktop`。桌面开发命令会自行启动前端服务。
+### MSI packaging reports "failed to run light.exe"
 
-### MSI 打包提示 failed to run light.exe
+MSI packaging may require the Windows **VBSCRIPT** optional feature. See [Tauri's MSI installer prerequisites](https://v2.tauri.app/start/prerequisites/#vbscript-for-msi-installers).
 
-Tauri 的 MSI 打包可能需要启用 Windows 的 VBSCRIPT 可选功能，参见 [Tauri MSI 环境说明](https://v2.tauri.app/start/prerequisites/#vbscript-for-msi-installers)。
-
-如果只是要生成可用程序或安装器，可以选择：
+You can also build the standalone executable or an NSIS installer.
 
 ```powershell
-# 只编译可执行程序
+# Build the executable only
 pnpm tauri build --no-bundle
 
-# 只生成 NSIS 安装器
+# Build the NSIS installer only
 pnpm tauri build --bundles nsis
 ```
 
-### 为什么没有显示我添加的字体？
+### Why don't my added fonts show up?
 
-请依次检查：
+- Open the desktop app to access your local library.
+- Make sure you've added the font folder and refreshed the index.
+- Verify that the files are in a supported format.
+- Clear any search terms, collection selections, or status filters that might hide the fonts.
+- Make sure the fonts still exist and your Windows user can read them.
 
-- 使用的是桌面版，而不是浏览器 mock 预览。
-- 字体所在目录已添加，且已刷新索引。
-- 文件格式属于支持范围。
-- 当前搜索、分类或状态筛选没有将其隐藏。
-- 字体文件仍存在，并且当前用户可以读取。
+If a font lacks a character in the sample text, the preview may render that character with a fallback font.
 
-字体不包含样张中的某些字符时，这些字符可能由替代字体显示。
+### Why don't activated fonts show up in other apps?
 
-### 启用后，其他软件里为什么还没出现？
+Confirm that FontNest reports a successful installation. Some apps cache their font lists. Reopen the font picker or restart the app.
 
-先确认 FontNest 显示安装成功。部分应用会缓存字体列表，需要重新打开字体选择界面或重启该应用。
+### Why are the screenshot matches inaccurate?
 
-### 截图识别为什么不准确？
+Use a clear, undistorted crop of a single line against a clean background and verify the text. FontNest can match only the fonts it has scanned. If the original is missing from your library, results may include similar local fonts.
 
-优先使用背景干净、清晰、未变形的单行文字截图，并准确输入图中文字。
+## Development
 
-候选字体必须已经被 FontNest 扫描到；本机没有对应字体时，只能返回本地字库中相似的结果。
-
-## 开发说明
-
-项目使用 React、TypeScript、Vite、Zustand 和 Tauri 2，核心字体逻辑使用 Rust 编写。
+FontNest uses React, TypeScript, Vite, Zustand, and Tauri 2. The core font logic is written in Rust.
 
 ```text
-src/                    React 界面、状态管理与 IPC 封装
-src-tauri/              Tauri 桌面壳、命令、快捷键与字体协议
-crates/fontnest-core/   字体扫描、解析、安装、分类与识别
-crates/fontnest-cli/    核心功能的命令行调试入口
-assets/screenshots/    README 使用的真实桌面截图
+src/                    React UI, state management, and IPC wrappers
+src-tauri/              Tauri desktop shell, commands, shortcuts, and font protocol
+crates/fontnest-core/   Font scanning, parsing, installation, collections, and matching
+crates/fontnest-cli/    Command-line entry point for debugging core features
+assets/screenshots/    Desktop screenshots used in the READMEs
 ```
 
-核心 Rust 库不依赖界面，可通过 CLI 或测试单独验证。
-
-在项目根目录执行：
+The Rust core can be exercised independently through the CLI or tests. Run the following commands from the repository root.
 
 ```powershell
-# TypeScript 类型检查
+# Check TypeScript types
 pnpm typecheck
 
-# 前端测试
+# Run frontend tests
 pnpm test
 
-# 前端生产构建；不会生成桌面程序
+# Build the frontend for production
 pnpm build
 
-# Rust 核心测试
+# Test the Rust core
 cargo test -p fontnest-core
 
-# 检查整个 Rust 工作区
+# Check the entire Rust workspace
 cargo check --workspace
 ```
 
-这些是验证命令，不代表当前环境已运行通过。
+## License
 
-## 许可证
-
-FontNest 采用 **MIT OR Apache-2.0** 双许可证，你可以选择其中之一，具体条款见：
+FontNest is dual-licensed under **MIT OR Apache-2.0**. You may choose either license.
 
 - [MIT License](LICENSE-MIT)
 - [Apache License 2.0](LICENSE-APACHE)
 
-软件许可证不包含你自行导入字体的授权。字体的使用与分发请遵守对应字体的许可证。
+Fonts you import are governed by their own licenses. Check the applicable terms before using or distributing them.
