@@ -3,7 +3,7 @@
 //! 这是整个项目唯一会**改用户文件**的地方，所以设计上刻意做成两段：
 //!
 //!   1. 纯决策：`plan_install` 只算"从哪拷到哪、注册表值名是什么"，不碰 IO；
-//!   2. 执行：`install` / `uninstall` 做真实的拷贝、写注册表、移回收站。
+//!   2. 执行：`install` / `uninstall` 做真实的拷贝、写注册表、删文件。
 //!
 //! 两者之间隔着 `Registry` trait 和 `FontHome`，测试可以用临时目录 + 内存
 //! 注册表把整条链路跑通，**不碰真实的系统字体目录和 HKCU**。
@@ -11,7 +11,9 @@
 //! 安全红线（缺一条都不许合）：
 //!   · 只安装来源为 `Custom` 的字体 —— 永远不碰系统字体目录里已有的文件；
 //!   · 卸载前校验哈希，文件被替换过就拒绝删除，只报告；
-//!   · 删除走"移入回收站"而不是 remove_file，7 天内可人工恢复；
+//!   · 删除走 remove_file 直接删，**不做备份**：源文件一直在字体库里，
+//!     卸载随时能重装；留一份没人会翻的副本只是白占磁盘；
+//!   · 卸载顺序是 文件 → 注册表 → 清单，删不掉文件就整体放弃，不留半截状态；
 //!   · 一切以清单为准：清单里没有的 id，绝不删除磁盘上的任何东西。
 
 use std::collections::HashSet;
@@ -21,9 +23,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::library::CoreError;
 use crate::model::{Font, Format, Source};
-
-/// 回收站保留期：7 天。过期文件由用户自行清理，不做自动删除。
-pub const TRASH_KEEP_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 
 pub fn now_millis() -> u64 {
     std::time::SystemTime::now()
@@ -137,7 +136,6 @@ impl Manifest {
 #[derive(Debug, Clone)]
 pub struct FontHome {
     pub font_dir: PathBuf,
-    pub trash_dir: PathBuf,
     pub registry_path: String,
     /// 沙箱模式不广播 WM_FONTCHANGE：测试不该惊动真实的系统字体表
     pub broadcast: bool,
@@ -149,12 +147,8 @@ impl FontHome {
         let local = std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("."));
-        let roaming = std::env::var_os("APPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("."));
         Self {
             font_dir: local.join("Microsoft").join("Windows").join("Fonts"),
-            trash_dir: roaming.join("FontNest").join("trash"),
             registry_path: "Software\\Microsoft\\Windows NT\\CurrentVersion\\Fonts".to_string(),
             broadcast: true,
         }
@@ -162,14 +156,11 @@ impl FontHome {
 
     /// macOS：`~/Library/Fonts` 是当前用户的字体目录，无需提权。
     /// fontd 会监视这个目录，文件落盘即被系统登记，不需要注册表那一步。
-    /// 回收站放在应用数据目录（~/Library/Application Support/FontNest/trash），
-    /// 不用系统废纸篓：访问 ~/.Trash 受 TCC 保护，会弹「完全磁盘访问」授权。
     #[cfg(target_os = "macos")]
     pub fn real() -> Self {
         let home = crate::paths::home_dir().unwrap_or_else(|| PathBuf::from("."));
         Self {
             font_dir: home.join("Library").join("Fonts"),
-            trash_dir: crate::paths::data_dir().join("trash"),
             registry_path: String::new(),
             broadcast: true,
         }
@@ -186,7 +177,6 @@ impl FontHome {
     pub fn real() -> Self {
         Self {
             font_dir: crate::paths::user_font_dir(),
-            trash_dir: crate::paths::data_dir().join("trash"),
             registry_path: String::new(),
             broadcast: true,
         }
@@ -196,7 +186,6 @@ impl FontHome {
     pub fn sandboxed(root: PathBuf) -> Self {
         Self {
             font_dir: root.join("Fonts"),
-            trash_dir: root.join("trash"),
             registry_path: "Software\\FontNestSandbox\\Fonts".to_string(),
             broadcast: false,
         }
@@ -448,6 +437,11 @@ pub fn install(
 }
 
 /// 执行卸载。三重校验：清单里有没有、文件在不在、哈希对不对。
+///
+/// 顺序是**文件 → 注册表 → 清单**，从最容易失败的一步开始。
+/// 文件删不掉（被其它程序占用）时就此打住，三样东西全都没动 —— 用户
+/// 关掉占用的程序重试即可。反过来先删注册表的话，删文件失败会留下
+/// "注册表没了、文件还在"的半截状态，那种状态最难解释也最难修。
 pub fn uninstall(
     font_id: &str,
     home: &FontHome,
@@ -468,23 +462,16 @@ pub fn uninstall(
                 "磁盘上的文件与安装记录不一致，已跳过删除".to_string(),
             ));
         }
+        // 直接删，不留备份：源文件一直在字体库里，想用随时重装。
+        // 留着"回收站"只是白占磁盘 —— 没人会去翻一堆时间戳命名的副本。
+        std::fs::remove_file(&target).map_err(|error| {
+            CoreError::Io(format!(
+                "删除字体文件失败（可能正被其它程序占用，关掉后重试）：{error}"
+            ))
+        })?;
     }
 
     registry.remove(&record.registry_value)?;
-
-    if target.exists() {
-        std::fs::create_dir_all(&home.trash_dir)
-            .map_err(|error| CoreError::Io(format!("创建回收站失败：{error}")))?;
-        let file_name = target
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("font");
-        let destination = home
-            .trash_dir
-            .join(format!("{}-{}", now_millis(), file_name));
-        std::fs::rename(&target, &destination)
-            .map_err(|error| CoreError::Io(format!("移入回收站失败：{error}")))?;
-    }
 
     manifest.remove(font_id);
     manifest.save()?;
@@ -679,11 +666,54 @@ mod tests {
         assert!(!registry.exists(&record.registry_value), "注册表值应被删除");
         assert!(!manifest.owns("font-a"));
 
-        let trashed = std::fs::read_dir(&home.trash_dir)
+        // 文件是真删了，不是挪到别处：字体目录里不该剩下任何东西
+        let leftover = std::fs::read_dir(&home.font_dir)
             .map(|entries| entries.count())
             .unwrap_or(0);
-        assert_eq!(trashed, 1, "文件应进入回收站而不是被删除");
+        assert_eq!(leftover, 0, "卸载后字体目录应当为空");
 
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 文件被占用时必须**整体放弃**：三样东西一个都不能动。
+    /// 半截状态（注册表删了、文件还在）比卸载失败难收拾得多。
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn uninstall_reports_a_locked_file_and_changes_nothing() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let root = scratch("locked");
+        let home = FontHome::sandboxed(root.join("home"));
+        let registry = PassiveRegistry;
+        let mut manifest = Manifest::load(root.join("installed.json"));
+
+        let font = sample_font(&root, "font-locked");
+        install(&font, &home, &registry, &mut manifest).expect("安装应成功");
+        let record = manifest.find("font-locked").cloned().expect("清单应有记录");
+        let target = PathBuf::from(&record.target);
+
+        // 只允许别人**读**、不允许删 —— 这就是字体被程序占用时的真实状态：
+        // 哈希校验过得去，remove_file 会被拒绝。用它验证"删不动就整体放弃"。
+        const FILE_SHARE_READ: u32 = 0x1;
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&target)
+            .expect("应能打开目标文件");
+
+        let error = uninstall("font-locked", &home, &registry, &mut manifest)
+            .expect_err("文件被占用时卸载应当失败");
+        assert!(
+            error.to_string().contains("占用"),
+            "错误信息要让人看懂发生了什么：{error}"
+        );
+
+        assert!(target.is_file(), "文件不能动");
+        assert!(registry.exists(&record.registry_value), "注册表值必须还在");
+        assert!(manifest.owns("font-locked"), "清单记录必须还在");
+        assert_eq!(manifest.find("font-locked").unwrap().hash, record.hash);
+
+        drop(lock);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -716,7 +746,6 @@ mod tests {
         let home = FontHome::real();
         assert!(home.font_dir.ends_with("Library/Fonts"));
         assert!(home.font_dir.starts_with(crate::paths::home_dir().unwrap()));
-        assert!(home.trash_dir.starts_with(crate::paths::data_dir()));
     }
 
     /// 回归：Linux 的安装落点曾经是 `sandboxed(PathBuf::from("."))`，
@@ -733,7 +762,6 @@ mod tests {
         );
         assert_eq!(home.font_dir, crate::paths::user_font_dir());
         assert!(home.font_dir.ends_with("fonts"));
-        assert!(home.trash_dir.starts_with(crate::paths::data_dir()));
     }
 
     /// 回归：非 Windows 平台的注册表必须是"被动"的。

@@ -237,7 +237,7 @@ export function Inspector({ font }: { font: Font | null }) {
                 此字体由 {font.foundry} 提供，嵌入与再分发条款以厂商许可为准。FontNest
                 仅索引本机文件，不上传、不解析授权内容。
               </p>
-              <p>字体文件位于当前用户目录，卸载时将被移入应用回收站，7 天内可恢复。</p>
+              <p>字体文件位于当前用户目录。卸载只从系统移除，字体仍保留在本库中，可随时重新安装。</p>
             </div>
           </div>
         ) : null}
