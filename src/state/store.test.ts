@@ -297,6 +297,54 @@ describe('批量分类夹操作', () => {
     const target = useApp.getState().collections.find((item) => item.id === id)
     expect(target?.fontIds).toEqual(['f3'])
   })
+
+  /**
+   * 保存失败必须回滚。
+   *
+   * 原来只弹一句"集合保存失败"，界面仍显示新成员 —— 重启后成员又变回去，
+   * 用户会以为软件在丢数据。
+   */
+  it('保存失败时把成员回滚成改动之前的样子', async () => {
+    const { api } = await import('../lib/ipc')
+    await useApp.getState().createCollection('会失败的集合')
+    const id = useApp.getState().collections.at(-1)?.id as string
+
+    const spy = vi.spyOn(api, 'setCollectionFonts').mockRejectedValue(new Error('disk full'))
+
+    await useApp.getState().addFamiliesToCollection(id, ['arial'])
+    expect(
+      useApp.getState().collections.find((item) => item.id === id)?.fontIds,
+      '加入失败后应当回到空成员',
+    ).toEqual([])
+
+    // 已有的成员也不能被一次失败的移出操作弄丢
+    spy.mockResolvedValue(undefined)
+    await useApp.getState().addFamiliesToCollection(id, ['arial'])
+    expect(useApp.getState().collections.find((item) => item.id === id)?.fontIds).toEqual(['f1', 'f2'])
+
+    spy.mockRejectedValue(new Error('disk full'))
+    await useApp.getState().removeFamiliesFromCollection(id, ['arial'])
+    expect(
+      useApp.getState().collections.find((item) => item.id === id)?.fontIds,
+      '移出失败后原有成员必须还在',
+    ).toEqual(['f1', 'f2'])
+
+    spy.mockRestore()
+  })
+
+  it('勾选保存失败时也会回滚', async () => {
+    const { api } = await import('../lib/ipc')
+    await useApp.getState().createCollection('勾选失败')
+    const id = useApp.getState().collections.at(-1)?.id as string
+
+    const spy = vi.spyOn(api, 'setCollectionFonts').mockRejectedValue(new Error('disk full'))
+    await useApp.getState().toggleInCollection(id, 'f1')
+
+    expect(
+      useApp.getState().collections.find((item) => item.id === id)?.fontIds,
+    ).toEqual([])
+    spy.mockRestore()
+  })
 })
 describe('添加到分类夹：先选后问', () => {
   beforeEach(() => {

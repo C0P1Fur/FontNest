@@ -40,6 +40,20 @@ function switchTo(container: BrowseContainer) {
   return { container, query: '', categories: [] }
 }
 
+/**
+ * 把某个分类夹的成员恢复成保存前的样子。
+ *
+ * 三个"先改本地再落盘"的动作（加入 / 移出 / 勾选）在保存失败时都要用它回滚，
+ * 否则界面显示改动已生效、磁盘上却没有 —— 重启后成员又变回去。
+ */
+function restoreMembers(collectionId: string, fontIds: string[]) {
+  useApp.setState((state) => ({
+    collections: state.collections.map((item) =>
+      item.id === collectionId ? { ...item, fontIds } : item,
+    ),
+  }))
+}
+
 export type Theme = 'light' | 'dark'
 
 export interface ToastPayload {
@@ -803,6 +817,7 @@ export const useApp = create<AppState>()((set, get) => ({
     }
 
     // 先改本地：批量操作要立刻有反馈
+    const previous = collection.fontIds
     set((current) => ({
       collections: current.collections.map((item) =>
         item.id === collectionId ? { ...item, fontIds: merged } : item,
@@ -816,7 +831,9 @@ export const useApp = create<AppState>()((set, get) => ({
       set({ selectedFamilies: [], selectionMode: null })
     } catch (error) {
       console.error('[fontnest] 加入分类夹失败', error)
-      get().showToast('集合保存失败')
+      // 后端没保存成功就必须回滚：留着"已加入"的界面，重启后成员又不见了
+      restoreMembers(collectionId, previous)
+      get().showToast('集合保存失败，已撤销这次改动')
     }
   },
 
@@ -855,7 +872,8 @@ export const useApp = create<AppState>()((set, get) => ({
       set({ selectedFamilies: [], selectionMode: null })
     } catch (error) {
       console.error('[fontnest] 移出分类夹失败', error)
-      get().showToast('集合保存失败')
+      restoreMembers(collectionId, collection.fontIds)
+      get().showToast('集合保存失败，已撤销这次改动')
     }
   },
 
@@ -879,7 +897,8 @@ export const useApp = create<AppState>()((set, get) => ({
       await api.setCollectionFonts(collectionId, next)
     } catch (error) {
       console.error('[fontnest] 更新集合失败', error)
-      get().showToast('集合保存失败')
+      restoreMembers(collectionId, collection.fontIds)
+      get().showToast('集合保存失败，已撤销这次改动')
     }
   },
 
