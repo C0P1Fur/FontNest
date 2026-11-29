@@ -22,7 +22,70 @@ permissions:
   contents: write
 
 jobs:
+  # 打 tag 之后、开始打包之前先跑测试和版本校验。
+  #
+  # 之前这条流水线是直接构建的：测试没跑、tag 和代码里的版本对不对也没人管。
+  # 三个平台并行构建十几分钟，最后产出一个版本号对不上 tag 的包，或者带着
+  # 一个本该被测试挡下来的回归。先把关，再花钱买 runner 时间。
+  verify:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: . -> target
+
+      - name: 安装前端依赖
+        run: pnpm install --frozen-lockfile
+
+      - name: 前端：类型检查
+        run: pnpm typecheck
+
+      - name: 前端：单元测试
+        run: pnpm test
+
+      # 只测 core 和 cli：这两个包装着全部业务逻辑，且不依赖 webkit，
+      # 不必为了跑测试在 CI 里装一整套 GUI 依赖。
+      - name: Rust：单元测试
+        run: cargo test -p fontnest-core -p fontnest-cli
+
+      # tag 是 v0.3.0 就必须对应 0.3.0。三处版本号任意一处对不上，
+      # 打出来的包版本和 tag 就会分叉 —— tauri-action 的 __VERSION__
+      # 取自配置而不是 tag，分叉时 Release 会挂到别的 tag 上。
+      - name: 校验 tag 与三处版本号一致
+        if: github.ref_type == 'tag'
+        run: |
+          node -e '
+            const fs = require("fs");
+            const tag = process.env.GITHUB_REF_NAME.replace(/^v/, "");
+            const versions = {
+              "package.json": JSON.parse(fs.readFileSync("package.json", "utf8")).version,
+              "src-tauri/tauri.conf.json": JSON.parse(fs.readFileSync("src-tauri/tauri.conf.json", "utf8")).version,
+              "Cargo.toml": fs.readFileSync("Cargo.toml", "utf8").match(/^version\s*=\s*"([^"]+)"/m)?.[1],
+            };
+            for (const [file, version] of Object.entries(versions)) {
+              console.log(`${file}: ${version}`);
+            }
+            const bad = Object.entries(versions).filter(([, version]) => version !== tag);
+            if (bad.length > 0) {
+              console.error(`\n❌ 版本不一致：tag 是 ${tag}，对不上的有 ${bad.map(([file]) => file).join("、")}`);
+              process.exit(1);
+            }
+            console.log(`\n✅ 版本一致：${tag}`);
+          '
+
   build:
+    needs: verify
     strategy:
       fail-fast: false
       matrix:
