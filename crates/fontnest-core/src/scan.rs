@@ -316,8 +316,11 @@ pub fn scan_dirs(dirs: &[FontDir], skip: &HashSet<String>) -> ScanResult {
     }
 }
 
-/// 同族样式数：字体管理器里"18 styles"的来源，必须在全量扫描后回填
-fn annotate_instance_counts(fonts: &mut [Font]) {
+/// 同族样式数：字体管理器里"18 styles"的来源，必须在全量扫描后回填。
+///
+/// 扫完目录后调一次；把"清单里有、目录里没了"的安装副本补进列表之后
+/// 还要再调一次，否则那几款的样式计数会停在占位值上。
+pub fn annotate_instance_counts(fonts: &mut [Font]) {
     let mut counts: HashMap<String, u32> = HashMap::new();
     for font in fonts.iter() {
         *counts.entry(font.family.clone()).or_insert(0) += 1;
@@ -325,4 +328,23 @@ fn annotate_instance_counts(fonts: &mut [Font]) {
     for font in fonts.iter_mut() {
         font.instance_count = counts.get(&font.family).copied().unwrap_or(1);
     }
+}
+
+/// 从**单个文件**构造一条字体记录。
+///
+/// 给"源文件已被删除、只剩系统里那份安装副本"的字体用：它们不在任何扫描
+/// 目录里（扫描会用 `target_paths` 排除副本），但清单还记着。走同一套解析
+/// 与字段推导，唯一的差别是 `source` 由调用方给定。
+pub fn font_from_file(path: &Path, face: u32, source: Source) -> Option<Font> {
+    let metadata = std::fs::metadata(path).ok()?;
+    if metadata.len() > sfnt::MAX_FONT_BYTES {
+        return None;
+    }
+    let data = std::fs::read(path).ok()?;
+    let info = sfnt::parse(&data, face)?;
+    let dir = FontDir {
+        path: path.parent()?.to_path_buf(),
+        source,
+    };
+    Some(build_font(path, &dir, face, &info, metadata.len()))
 }

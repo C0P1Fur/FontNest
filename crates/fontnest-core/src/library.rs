@@ -14,12 +14,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::collection::{Collection, CollectionStore};
 use crate::install::{
-    install, platform_registry, reconcile, uninstall, FontHome, Manifest, ReconcileReport,
-    Registry,
+    install, platform_registry, reconcile, uninstall, FontHome, InstalledRecord, Manifest,
+    ReconcileReport, Registry,
 };
-use crate::model::{Font, ScanSummary, Source};
+use crate::model::{Category, Font, Format, ScanSummary, Source};
 use crate::paths::{data_dir, platform_dirs, FontDir};
-use crate::scan::scan_dirs;
+use crate::scan::{annotate_instance_counts, font_from_file, scan_dirs};
 
 #[derive(Debug, Clone)]
 pub enum CoreError {
@@ -147,6 +147,14 @@ impl Library {
     /// 指定两个状态文件的位置。测试用，也为将来的"便携模式"留口子。
     /// 安装清单默认落在同一目录下的 installed.json。
     pub fn with_paths(store_path: PathBuf, dirs_path: PathBuf) -> Self {
+        Self::with_home(store_path, dirs_path, FontHome::from_env())
+    }
+
+    /// 同上，但安装落点也由调用方指定。
+    ///
+    /// 测试必须走这条：`FontHome::from_env()` 会落到真实的系统字体目录，
+    /// 而且沙箱开关是进程级环境变量，并行测试之间会互相干扰。
+    fn with_home(store_path: PathBuf, dirs_path: PathBuf, home: FontHome) -> Self {
         let favorites = load_favorites(&store_path);
         let custom_dirs = load_custom_dirs(&dirs_path);
         let manifest_path = store_path
@@ -164,7 +172,7 @@ impl Library {
             custom_dirs,
             manifest: Manifest::load(manifest_path),
             collections: CollectionStore::load(collections_path),
-            home: FontHome::from_env(),
+            home,
             store_path,
             dirs_path,
         }
@@ -212,10 +220,20 @@ impl Library {
         enabled: bool,
         registry: &dyn Registry,
     ) -> Result<bool, CoreError> {
-        let font = self
-            .font(id)
-            .cloned()
-            .ok_or_else(|| CoreError::NotFound(id.to_string()))?;
+        let Some(font) = self.font(id).cloned() else {
+            /*
+             * 列表里找不到，但清单里有：源目录被移除的已安装字体。
+             *
+             * 扫描扫不到它，可系统里那份副本和登记都还在 —— 这里如果直接
+             * NotFound，用户就再也卸载不掉了。卸载本来也不需要 font 对象，
+             * 清单记录里有 target / registry_value / hash 就够了。
+             */
+            if !enabled && self.manifest.owns(id) {
+                uninstall(id, &self.home, registry, &mut self.manifest)?;
+                return Ok(true);
+            }
+            return Err(CoreError::NotFound(id.to_string()));
+        };
 
         if enabled == font.enabled {
             return Ok(false);
@@ -306,6 +324,32 @@ impl Library {
 
         let scanned = scan_dirs(&dirs, &self.manifest.target_paths());
         let mut fonts = scanned.fonts;
+
+        // 源目录被移除、安装副本还留在系统里的字体：扫描扫不到它们
+        // （target_paths 把副本排除了），但清单里还记着。不补回来的话，
+        // 用户既在列表里看不到它们，也永远卸载不掉 —— 系统里那份会一直留着。
+        let scanned_ids: HashSet<String> = fonts.iter().map(|font| font.id.clone()).collect();
+        for record in self.manifest.records() {
+            if scanned_ids.contains(&record.font_id) {
+                continue;
+            }
+            let target = Path::new(&record.target);
+            if !target.exists() {
+                continue;
+            }
+            // id 必须用清单里的那个：扫描是按路径派生 id 的，
+            // 副本路径和当初安装的源路径不是同一个。
+            fonts.push(match font_from_file(target, 0, Source::Custom) {
+                Some(font) => Font {
+                    id: record.font_id.clone(),
+                    ..font
+                },
+                // 副本本身读不出来（损坏 / 未知格式）：仍然给一条降级记录，
+                // 「看得见、能卸载」比「字段完整」重要得多。
+                None => orphan_font(record, target),
+            });
+        }
+        annotate_instance_counts(&mut fonts);
 
         for font in fonts.iter_mut() {
             font.favorite = self.favorites.contains(&font.id);
@@ -408,6 +452,57 @@ impl Default for Library {
     }
 }
 
+/// 源文件没了、安装副本也解析不出来时，用清单里的字段拼一条**降级**记录。
+///
+/// 目的只有一个：让这款字体还能出现在列表里、还能被卸载。家族名取自清单，
+/// 其余字段都是占位默认值 —— 卡片上会显示得不完整，但「看得见」比「字段准」
+/// 重要，否则这份系统副本和登记就永远删不掉了。
+fn orphan_font(record: &InstalledRecord, target: &Path) -> Font {
+    let extension = target
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or("ttf");
+    let format = Format::from_extension(extension).unwrap_or(Format::Ttf);
+    let size_bytes = std::fs::metadata(target).map(|meta| meta.len()).unwrap_or(0);
+
+    Font {
+        id: record.font_id.clone(),
+        family: record.family.clone(),
+        subfamily: "Regular".to_string(),
+        full_name: record.family.clone(),
+        ps_name: record.family.replace(' ', ""),
+        // 分类只影响卡片兜底字栈，中日韩与否够用了
+        category: if record
+            .family
+            .chars()
+            .any(|ch| ('\u{4E00}'..='\u{9FFF}').contains(&ch))
+        {
+            Category::Cjk
+        } else {
+            Category::Sans
+        },
+        format,
+        weight: 400,
+        italic: false,
+        variable: false,
+        axes: Vec::new(),
+        instance_count: 1,
+        glyph_count: 0,
+        scripts: Vec::new(),
+        version: String::new(),
+        designer: String::new(),
+        foundry: String::new(),
+        year: 0,
+        license: String::new(),
+        source: Source::Custom,
+        enabled: true,
+        favorite: false,
+        file_path: target.to_string_lossy().to_string(),
+        size_bytes,
+        collection_index: 0,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -500,5 +595,93 @@ mod tests {
             library.add_custom_dir("C:\\definitely\\not\\here\\xyz"),
             Err(CoreError::Invalid(_))
         ));
+    }
+
+    /*
+     * 「移除扫描目录之后，已安装的字体再也卸载不掉」的回归。
+     *
+     * 成因：扫描会用 manifest.target_paths() 把安装副本排除掉（否则同一款字体会
+     * 出现两次），源目录又没了 → 列表里彻底没有它；而 set_enabled 要求先在列表里
+     * 找到记录。结果系统副本和注册表登记永远留着。
+     */
+    fn orphan_setup(name: &str) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
+        let (fav, dirs) = scratch(name);
+        let base = fav.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&base).unwrap();
+
+        // 系统里那份安装副本（内容不可解析 → 走降级记录那条路）
+        let target = base.join("Orphan-Regular-deadbeef.ttf");
+        std::fs::write(&target, b"FAKE FONT BYTES").unwrap();
+
+        // 清单记着它，但源文件早就不存在了
+        let record = serde_json::json!({
+            "fontId": "orphan-id",
+            "family": "Orphan Family",
+            "target": target.to_string_lossy(),
+            "hash": crate::install::hash_bytes(b"FAKE FONT BYTES"),
+            "registryValue": "Orphan Family Regular (TrueType)",
+            "installedAt": 1,
+        });
+        let manifest = serde_json::json!({ "installed": [record] });
+        std::fs::write(
+            base.join("installed.json"),
+            serde_json::to_string_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+
+        (base, target, fav, dirs)
+    }
+
+    #[test]
+    fn installed_font_survives_its_source_directory_disappearing() {
+        let (base, target, fav, dirs) = orphan_setup("orphan-visible");
+        let mut library = Library::with_home(
+            fav,
+            dirs,
+            FontHome::sandboxed(base.join("home")),
+        );
+
+        library.scan();
+
+        let font = library
+            .fonts()
+            .iter()
+            .find(|font| font.id == "orphan-id")
+            .expect("清单里的字体必须出现在列表里，否则用户根本没机会卸载它");
+        assert!(font.enabled, "系统里有副本，应当算作已安装");
+        assert_eq!(font.family, "Orphan Family", "族名取自清单");
+        assert_eq!(font.file_path, target.to_string_lossy());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn uninstall_works_even_when_the_font_is_not_in_the_list() {
+        use crate::install::MemoryRegistry;
+
+        let (base, target, fav, dirs) = orphan_setup("orphan-uninstall");
+        let mut library = Library::with_home(
+            fav,
+            dirs,
+            FontHome::sandboxed(base.join("home")),
+        );
+
+        // 故意不 scan：模拟"列表里根本没有它"的最坏情况
+        let registry = MemoryRegistry::default();
+        registry
+            .set("Orphan Family Regular (TrueType)", "Orphan-Regular-deadbeef.ttf")
+            .unwrap();
+
+        let changed = library
+            .set_enabled_with("orphan-id", false, &registry)
+            .expect("源文件没了也必须能卸载");
+        assert!(changed, "应当真的执行了卸载");
+        assert!(!target.exists(), "系统里的副本必须被删掉");
+        assert!(
+            !registry.exists("Orphan Family Regular (TrueType)"),
+            "注册表登记必须被清掉"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
