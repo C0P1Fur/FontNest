@@ -37,6 +37,34 @@ fn unsupported_extension(path: &Path) -> Option<String> {
     }
 }
 
+/// 比较文件路径用的键。
+///
+/// Windows 与 macOS 的默认文件系统不区分大小写，Linux 区分 —— 所以在
+/// Linux 上不能把 `A.ttf` 和 `a.ttf` 合并成一个，那两个真的是不同文件。
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn path_key(path: &Path) -> String {
+    path.to_string_lossy().to_lowercase()
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+fn path_key(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+/// 同一个文件只保留第一次出现。
+///
+/// 用户完全可以既加 `C:\Fonts` 又加 `C:\Fonts\Han`：目录 canonicalize 后
+/// 是两个不同目录，走两次就会把子目录里的文件收两遍。字体 id 由路径派生，
+/// 两条记录会拿到**同一个 id** —— 列表里看得见重复项，识别时同一份文件也会
+/// 被处理两次。
+fn dedupe_files(files: Vec<(PathBuf, Source)>) -> Vec<(PathBuf, Source)> {
+    let mut seen = HashSet::new();
+    files
+        .into_iter()
+        .filter(|(path, _)| seen.insert(path_key(path)))
+        .collect()
+}
+
 fn walk(
     dir: &Path,
     depth: usize,
@@ -251,6 +279,11 @@ pub fn scan_dirs(dirs: &[FontDir], skip: &HashSet<String>) -> ScanResult {
         }
     }
 
+    // 父子目录同时加进来时，子目录里的文件会被走两遍。
+    // 字体 id 由路径派生 —— 两条记录拿到完全相同的 id，列表里出现重复项，
+    // 识别时也会把同一份文件处理两次。所以进解析之前先按路径去重。
+    let files = dedupe_files(files);
+
     let mut fonts = Vec::new();
     let mut failed = 0usize;
 
@@ -347,4 +380,51 @@ pub fn font_from_file(path: &Path, face: u32, source: Source) -> Option<Font> {
         source,
     };
     Some(build_font(path, &dir, face, &info, metadata.len()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(path: &str, source: Source) -> (PathBuf, Source) {
+        (PathBuf::from(path), source)
+    }
+
+    /// 父子目录同时加进来时，子目录里的文件会被走到两次。
+    /// 修复前两条记录会拿到同一个 id（id 由路径派生），列表里就能看到重复项。
+    #[test]
+    fn parent_and_child_directories_yield_one_entry_per_file() {
+        let files = vec![
+            entry("C:\\Fonts\\Arial.ttf", Source::Custom),
+            entry("C:\\Fonts\\Han\\LXGW.ttf", Source::Custom),
+            entry("C:\\Fonts\\Han\\LXGW.ttf", Source::Custom),
+        ];
+
+        let deduped = dedupe_files(files);
+        assert_eq!(deduped.len(), 2, "同一个文件只能留一条");
+        assert_eq!(deduped[0].0, PathBuf::from("C:\\Fonts\\Arial.ttf"));
+        assert_eq!(deduped[1].0, PathBuf::from("C:\\Fonts\\Han\\LXGW.ttf"));
+    }
+
+    /// 不区分大小写的平台上，同一路径的大小写变体也算重复。
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    #[test]
+    fn duplicate_detection_ignores_case_on_case_insensitive_platforms() {
+        let files = vec![
+            entry("C:\\Fonts\\Arial.ttf", Source::Custom),
+            entry("c:\\fonts\\arial.TTF", Source::Custom),
+        ];
+        assert_eq!(dedupe_files(files).len(), 1);
+    }
+
+    /// Linux 上大小写是不同文件，不能被合并掉。
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    #[test]
+    fn duplicate_detection_keeps_case_variants_on_linux() {
+        let files = vec![
+            entry("/fonts/A.ttf", Source::Custom),
+            entry("/fonts/a.ttf", Source::Custom),
+        ];
+        assert_eq!(dedupe_files(files).len(), 2);
+    }
 }
