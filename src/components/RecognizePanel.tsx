@@ -3,7 +3,7 @@ import type { RecognizeReport } from '../types/font'
 import { ensureFace, faceFamily } from '../lib/fontFaces'
 import { api, isTauriRuntime } from '../lib/ipc'
 import { isMacOS } from '../lib/platform'
-import { hexToRgb, recognizeImageExtensions, rgbToHex } from '../lib/recognizeImage'
+import { hexToRgb, isReportStale, recognizeImageExtensions, rgbToHex } from '../lib/recognizeImage'
 import type {
   ImageRegion,
   InkBounds,
@@ -49,6 +49,8 @@ export function RecognizePanel() {
   const [ocrStatus, setOcrStatus] = useState<'loading' | 'filled' | 'empty' | 'failed' | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [report, setReport] = useState<RecognizeReport | null>(null)
+  /** 产出这份结果时用的文字；输入框内容一改，结果就过期了 */
+  const [reportText, setReportText] = useState<string | null>(null)
   const [region, setRegion] = useState<ImageRegion | null>(null)
   /** 第一阶段产物：墨迹预览。用户确认后才开始匹配。 */
   const [ink, setInk] = useState<InkPreview | null>(null)
@@ -152,6 +154,20 @@ export function RecognizePanel() {
       controller.abort()
     }
   }, [open, image, capture, region])
+
+  /*
+   * 原文一改，已有结果立刻作废。
+   *
+   * 候选是拿"某段文字"渲染出来跟截图比的：文字变了，字形结构、字宽、字距
+   * 全都不同，旧的候选列表和叠图都不再成立。留着它，用户会以为软件还在比
+   * 现在这句话 —— 更糟的是叠图里画的红线对的是另一句话。
+   */
+  useEffect(() => {
+    if (!isReportStale(reportText, text)) return
+    setReport(null)
+    setReportText(null)
+    setComparing(null)
+  }, [text, reportText])
 
   // 焦点直接进输入框。热键流程下用户的手还在键盘上，
   // 任何一次"再点一下"都会把 200ms 的捷径变成 2 秒的往返。
@@ -275,20 +291,33 @@ export function RecognizePanel() {
   async function run() {
     if (!text.trim() || (!capture && !image) || busy) return
 
+    // 结果只对"这次请求用的文字"成立，所以判活时要连文字一起比
+    const query = text.trim()
+
     const isCurrentSource = () => {
       const state = useApp.getState()
-      return state.recognizeOpen && state.recognizeImage === image && state.capture === capture
+      return (
+        state.recognizeOpen &&
+        state.recognizeImage === image &&
+        state.capture === capture &&
+        textRef.current.trim() === query
+      )
     }
 
     setBusy(true)
     clearDropError()
     setError(null)
     setReport(null)
+    setReportText(null)
+    setComparing(null)
     try {
       const result = image
         ? await api.recognizeFonts(image.path, text, 8, region, inkBox, maskOptions)
         : await api.recognizeFontsFromClipboard(text, 8, region, inkBox, maskOptions)
-      if (isCurrentSource()) setReport(result)
+      if (isCurrentSource()) {
+        setReport(result)
+        setReportText(query)
+      }
     } catch (cause) {
       if (isCurrentSource()) setError(cause instanceof Error ? cause.message : String(cause))
     } finally {

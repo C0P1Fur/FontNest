@@ -38,6 +38,17 @@ export function rgbToHex(rgb: [number, number, number]): string {
   return `#${rgb.map((channel) => channel.toString(16).padStart(2, '0')).join('')}`
 }
 
+/**
+ * 已有识别结果是否已经对不上输入框里的文字。
+ *
+ * 候选是按"某段文字"渲染出来比对的：文字一改，字形结构、字宽、字距全变，
+ * 旧结果连同叠图都不再成立。返回 true 表示这份结果该作废。
+ */
+export function isReportStale(reportText: string | null, current: string): boolean {
+  if (reportText === null) return false
+  return current.trim() !== reportText
+}
+
 /** 墨迹外接框，坐标相对当前掩膜区域（框选区域）。 */
 export type InkBounds = ImageRegion
 
