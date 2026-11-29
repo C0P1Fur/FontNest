@@ -6,7 +6,7 @@
 
 <p><a href="README.md">English</a> · <strong>简体中文</strong></p>
 
-<p><strong>截图找字体，细看每个字，选出最合适的那一款。</strong></p>
+<p><strong>截图找字体</strong></p>
 <p>本地字体工具 · 截图识别 · 字符预览 · 字体对比 · 分类整理</p>
 
 <p>
@@ -18,7 +18,7 @@
 </p>
 
 <p>
-  <a href="https://github.com/C0P1Fur/FontNest/releases/"><img src="https://img.shields.io/badge/下载_FontNest_预览版-latest-3568AD?style=for-the-badge" alt="直接下载 FontNest 预览版"></a>
+  <a href="https://github.com/C0P1Fur/FontNest/releases/"><img src="https://img.shields.io/badge/下载_FontNest-latest-3568AD?style=for-the-badge" alt="直接下载 FontNest"></a>
 </p>
 
 <p><a href="https://github.com/C0P1Fur/FontNest/releases">全部发布版本</a> · <a href="#界面预览">界面预览</a> · <a href="#从源码编译与运行">源码构建</a></p>
@@ -33,13 +33,7 @@
 
 ## 下载安装
 
-**当前预览版仅保证Windows用户能够成功下载安装**
-
 **[点击下载 FontNest](https://github.com/C0P1Fur/FontNest/releases)**
-
-1. 下载 EXE 安装程序，双击运行并按向导完成安装；EXE 和 MSI 任选一种即可。
-2. 从开始菜单启动 **FontNest**。
-3. 等待首次字体扫描完成，即可浏览本机字体或添加自己的字体目录。
 
 安装发布版不需要 Node.js、pnpm、Rust 或 C++ 构建工具。如果启动时提示缺少 WebView2，请安装 [Microsoft WebView2 Evergreen Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/)。
 

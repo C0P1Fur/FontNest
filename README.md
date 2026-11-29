@@ -6,7 +6,7 @@
 
 <p><strong>English</strong> · <a href="README.zh-CN.md">简体中文</a></p>
 
-<p><strong>Find fonts from screenshots, inspect individual characters, and pick the right typeface.</strong></p>
+<p><strong>Find fonts from screenshots</strong></p>
 <p>Local font manager · Screenshot matching · Character previews · Font comparison · Collections</p>
 
 <p>
@@ -18,7 +18,7 @@
 </p>
 
 <p>
-  <a href="https://github.com/C0P1Fur/FontNest/releases/"><img src="https://img.shields.io/badge/Download_FontNest_Preview-latest-3568AD?style=for-the-badge" alt="Download the FontNest preview"></a>
+  <a href="https://github.com/C0P1Fur/FontNest/releases/"><img src="https://img.shields.io/badge/Download_FontNest-latest-3568AD?style=for-the-badge" alt="Download the FontNest"></a>
 </p>
 
 <p><a href="https://github.com/C0P1Fur/FontNest/releases">All releases</a> · <a href="#screenshots">Screenshots</a> · <a href="#build-and-run-from-source">Build from source</a></p>
@@ -33,13 +33,7 @@ Inspect letters, numbers, and Chinese characters in the results, compare typefac
 
 ## Download and install
 
-**Windows is the supported platform for installing the current preview.**
-
 **[Download FontNest](https://github.com/C0P1Fur/FontNest/releases)**
-
-1. Download either the EXE or MSI installer, then run it and follow the installation wizard.
-2. Launch **FontNest** from the Start menu.
-3. Wait for the initial scan to finish, then browse your system fonts or add your own font folders.
 
 The installer runs without Node.js, pnpm, Rust, or C++ build tools. If the app reports that WebView2 is missing, install the [Microsoft WebView2 Evergreen Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/).
 
