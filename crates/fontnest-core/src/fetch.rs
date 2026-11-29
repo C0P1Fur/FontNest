@@ -385,11 +385,26 @@ fn verify_file(path: &Path, expected: &str) -> Result<String, CoreError> {
     Ok(actual)
 }
 
+/// 解包后的单文件上限，与下载上限一致：字体文件不可能比这更大。
+///
+/// 归档的 sha256 只能证明"传输中的字节没被篡改"，挡不住一个几百 KB 的
+/// deflate 流解出几个 GB —— 那才是 zip bomb 的真实形态。
+const MAX_EXTRACT_BYTES: u64 = MAX_BYTES;
+
 /// 从 zip 里取出指定成员，写到 `target`。
 ///
 /// 用 `zip` crate 而不是调 `tar` 命令：Linux 的 GNU tar 不认 zip，
 /// 而这三个平台都要能跑。
 fn extract_member(archive: &Path, member: &str, target: &Path) -> Result<(), CoreError> {
+    extract_member_limited(archive, member, target, MAX_EXTRACT_BYTES)
+}
+
+fn extract_member_limited(
+    archive: &Path,
+    member: &str,
+    target: &Path,
+    limit: u64,
+) -> Result<(), CoreError> {
     let file = std::fs::File::open(archive)
         .map_err(|error| CoreError::Io(format!("打开归档失败：{error}")))?;
     let mut zip = zip::ZipArchive::new(file)
@@ -403,14 +418,35 @@ fn extract_member(archive: &Path, member: &str, target: &Path) -> Result<(), Cor
         if entry.name().rsplit('/').next() != Some(member) {
             continue;
         }
+
+        // 声明大小先挡一道。它来自归档本身，可以被伪造，所以还得挡实际写入。
+        if entry.size() > limit {
+            return Err(too_large(limit));
+        }
+
         let mut out = std::fs::File::create(target)
             .map_err(|error| CoreError::Io(format!("写出失败：{error}")))?;
-        std::io::copy(&mut entry, &mut out)
+        // take 多给 1 字节：只有真的超了才会读到 limit+1，否则正好读完
+        let mut probe = std::io::Read::take(&mut entry, limit + 1);
+        let written = std::io::copy(&mut probe, &mut out)
             .map_err(|error| CoreError::Io(format!("解包失败：{error}")))?;
+        drop(out);
+
+        if written > limit {
+            let _ = std::fs::remove_file(target);
+            return Err(too_large(limit));
+        }
         return Ok(());
     }
 
     Err(CoreError::Invalid(format!("归档里找不到 {member}")))
+}
+
+fn too_large(limit: u64) -> CoreError {
+    CoreError::Invalid(format!(
+        "解包后超过 {} MB 上限，已放弃这个源",
+        limit / 1024 / 1024
+    ))
 }
 
 /* ───────────── 本地库查询 ───────────── */
@@ -577,5 +613,51 @@ mod tests {
         let ordered = ordered_sources(&variant);
         assert_eq!(ordered[0].url, "https://github.com/mirror.ttf");
         assert_eq!(ordered[1].url, "https://github.com/upstream.ttf");
+    }
+
+    /// 解包必须设上限：归档哈希只能证明"传输中的字节没被篡改"，
+    /// 挡不住一个很小 deflate 流解出几个 GB（zip bomb）。
+    fn make_zip(path: &std::path::Path, member: &str, bytes: &[u8]) {
+        use std::io::Write;
+        let file = std::fs::File::create(path).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        zip.start_file(member, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(bytes).unwrap();
+        zip.finish().unwrap();
+    }
+
+    #[test]
+    fn extract_refuses_member_that_expands_past_the_limit() {
+        let dir = std::env::temp_dir().join(format!("fontnest-zip-bomb-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let archive = dir.join("bomb.zip");
+        make_zip(&archive, "huge.ttf", &vec![b'A'; 4096]);
+        let target = dir.join("out.ttf");
+
+        let error = extract_member_limited(&archive, "huge.ttf", &target, 64)
+            .expect_err("解包结果超过上限必须报错");
+        assert!(error.to_string().contains("上限"), "错误信息要说清楚：{error}");
+        assert!(!target.exists(), "失败的解包不该留下半截文件");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn extract_writes_member_within_the_limit() {
+        let dir = std::env::temp_dir().join(format!("fontnest-zip-ok-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let archive = dir.join("ok.zip");
+        make_zip(&archive, "font.ttf", b"FAKE FONT BYTES");
+        let target = dir.join("out.ttf");
+
+        extract_member_limited(&archive, "font.ttf", &target, 1024).expect("没超限就该成功");
+        assert_eq!(std::fs::read(&target).unwrap(), b"FAKE FONT BYTES");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
