@@ -307,6 +307,14 @@ export const useApp = create<AppState>()((set, get) => ({
         scanPhase: 'done',
         lastScanAt: result.finishedAt,
         selectedId: get().selectedId ?? fonts[0]?.id ?? null,
+        /*
+         * 刷新成功等于"加载成功"。
+         *
+         * 启动时一旦失败，status 会停在 'error'，界面渲染的是"字体库读取失败"；
+         * 而这里以前只更新 fonts，不碰 status —— 数据已经回来了，页面却还停在
+         * 错误态，用户只能重启应用。
+         */
+        status: 'ready',
       })
       // 格式不受支持的文件必须说出来。否则用户加了含 woff 的文件夹，
       // 只会看到"字体数没怎么变"，没有任何线索。

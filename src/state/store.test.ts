@@ -19,6 +19,31 @@ afterAll(() => {
   vi.unstubAllGlobals()
 })
 
+describe('启动与刷新', () => {
+  it('刷新成功后会把加载错误态清掉', async () => {
+    // 模拟"启动就失败了"：数据空、状态 error，界面此刻显示的是读取失败
+    useApp.setState({ fonts: [], status: 'error', scanPhase: 'idle' })
+
+    await useApp.getState().rescan()
+
+    const state = useApp.getState()
+    expect(state.status).toBe('ready')
+    expect(state.fonts.length).toBeGreaterThan(0)
+  })
+
+  it('刷新失败时不会把正常状态改成错误', async () => {
+    const { api } = await import('../lib/ipc')
+    const spy = vi.spyOn(api, 'scan').mockRejectedValue(new Error('boom'))
+
+    useApp.setState({ status: 'ready', scanPhase: 'idle' })
+    await useApp.getState().rescan()
+
+    // 刷新失败只该弹提示，不该把已经能用的列表打成错误态
+    expect(useApp.getState().status).toBe('ready')
+    spy.mockRestore()
+  })
+})
+
 describe('recognition image drop', () => {
   beforeEach(() => useApp.getState().closeRecognize())
 
