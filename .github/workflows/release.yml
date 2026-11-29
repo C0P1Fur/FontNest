@@ -59,6 +59,23 @@ jobs:
       - name: Rust：单元测试
         run: cargo test -p fontnest-core -p fontnest-cli
 
+      # 打包用的是 release 配置，而 debug 编译看都不会看
+      # `#[cfg(not(debug_assertions))]` 里的代码 —— 单实例锁就是这么漏过去的：
+      # 本地 cargo check 全绿，CI 打包时才报 E0384。
+      # 所以在把关阶段就按 release 编译一次，别等三个平台并行构建完才发现。
+      - name: 安装 Linux 系统依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libgtk-3-dev
+
+      - name: Rust：按 release 配置编译
+        run: cargo check --release -p fontnest
+
       # tag 是 v0.3.0 就必须对应 0.3.0。三处版本号任意一处对不上，
       # 打出来的包版本和 tag 就会分叉 —— tauri-action 的 __VERSION__
       # 取自配置而不是 tag，分叉时 Release 会挂到别的 tag 上。

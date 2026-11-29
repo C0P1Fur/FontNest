@@ -67,15 +67,13 @@ pub fn run() {
      * 进程还没退干净，单实例锁会让新代码永远起不来，只能看到旧窗口。
      */
     #[cfg(not(debug_assertions))]
-    {
-        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.unminimize();
-                let _ = window.show();
-                let _ = window.set_focus();
-            }
-        }));
-    }
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.unminimize();
+            let _ = window.show();
+            let _ = window.set_focus();
+        }
+    }));
 
     builder
         .plugin(tauri_plugin_dialog::init())
